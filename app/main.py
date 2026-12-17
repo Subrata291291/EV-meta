@@ -9,6 +9,7 @@ from fastapi.responses import PlainTextResponse
 from dotenv import load_dotenv
 
 from app.messenger import send_messenger_message
+from app.services.ai_sales_agent import generate_ai_response
 
 
 load_dotenv()
@@ -94,13 +95,20 @@ def extract_messenger_events(payload: dict):
             if message.get("is_echo"):
                 continue
 
-            sender_id = messaging_event.get(
-                "sender", {}
-            ).get("id")
+            sender = messaging_event.get("sender", {})
+            recipient = messaging_event.get("recipient", {})
 
-            recipient_id = messaging_event.get(
-                "recipient", {}
-            ).get("id")
+            sender_id = (
+                sender.get("id")
+                if isinstance(sender, dict)
+                else None
+            )
+
+            recipient_id = (
+                recipient.get("id")
+                if isinstance(recipient, dict)
+                else None
+            )
 
             if not sender_id or not page_id:
                 continue
@@ -160,6 +168,9 @@ def log_webhook_structure(payload: dict):
             if not isinstance(event, dict):
                 continue
 
+            sender = event.get("sender", {})
+            message = event.get("message")
+
             print(
                 f"Messaging event {event_index} keys:",
                 list(event.keys())
@@ -167,12 +178,12 @@ def log_webhook_structure(payload: dict):
 
             print(
                 "Has sender:",
-                bool(event.get("sender", {}).get("id"))
+                isinstance(sender, dict) and bool(sender.get("id"))
             )
 
             print(
                 "Has message:",
-                isinstance(event.get("message"), dict)
+                isinstance(message, dict)
             )
 
             print(
@@ -216,13 +227,25 @@ async def process_customer_message(event: dict):
     print("Message:", message_text)
     print("Message ID:", message_id)
 
-    # Temporary fixed reply for integration testing.
-    reply_text = (
-        "Hello! Welcome to our EV showroom. "
-        "Thank you for contacting us. "
-        "How can we help you today?"
-    )
+    # Generate AI response using Groq.
+    try:
 
+        reply_text = await generate_ai_response(
+            customer_message=message_text
+        )
+
+        print("AI response generated successfully.")
+
+    except Exception as error:
+
+        print("AI generation failed:", str(error))
+
+        reply_text = (
+            "Thank you for contacting ATOZ Auto Hub! "
+            "Our team will assist you shortly."
+        )
+
+    # Send AI response through Facebook Messenger.
     try:
 
         result = await send_messenger_message(
@@ -283,15 +306,18 @@ async def receive_message(
         )
 
     try:
+
         payload = json.loads(body)
 
     except json.JSONDecodeError:
+
         raise HTTPException(
             status_code=400,
             detail="Invalid JSON payload"
         )
 
     if not isinstance(payload, dict):
+
         raise HTTPException(
             status_code=400,
             detail="Webhook payload must be a JSON object"
@@ -299,10 +325,8 @@ async def receive_message(
 
     print("========== VERIFIED MESSENGER WEBHOOK ==========")
 
-    # Print safe structural information only.
     log_webhook_structure(payload)
 
-    # Extract customer events.
     events = extract_messenger_events(payload)
 
     print("Extracted customer events:", len(events))
