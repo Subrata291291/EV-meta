@@ -155,3 +155,75 @@ def get_catalogue_for_ai():
         })
 
     return products
+
+
+
+def build_model_list_response():
+
+    available_products = get_available_products()
+
+    upcoming_products = [
+        product
+        for product in get_all_products()
+        if product["availability_status"] == "upcoming"
+    ]
+
+    lines = [
+        "Here are the BU4 vehicles listed in our catalogue:",
+        "",
+    ]
+
+    for index, product in enumerate(available_products, start=1):
+        lines.append(
+            f"{index}. {product['name']} – {product['category']}"
+        )
+
+    if upcoming_products:
+        lines.append("")
+        lines.append("Upcoming models:")
+
+        for product in upcoming_products:
+            lines.append(
+                f"- {product['name']} – Upcoming {product['category']}"
+            )
+
+    lines.extend([
+        "",
+        "Would you like to know more about any of these models?"
+    ])
+
+    return "\n".join(lines)
+
+
+
+def get_all_colours():
+
+    colours = set()
+
+    for product in get_all_products():
+        for colour in product["colours"]:
+            colours.add(colour)
+
+    # Match longer colour names before shorter names.
+    return sorted(
+        colours,
+        key=len,
+        reverse=True
+    )
+
+
+
+def is_colour_available_for_model(
+    model_name: str,
+    colour_name: str
+) -> bool:
+
+    product = get_product_by_name(model_name)
+
+    if not product or not colour_name:
+        return False
+
+    return any(
+        colour.lower() == colour_name.strip().lower()
+        for colour in product["colours"]
+    )

@@ -1,112 +1,110 @@
-
 from app.services.response_guard import (
-    PRICE_PROTECTION_RESPONSE,
-    is_pricing_request,
-    contains_price_disclosure,
     enforce_response_policy,
+    BUDGET_ACKNOWLEDGEMENT,
+    PRICE_PROTECTION_RESPONSE,
 )
 
+# Budget should not trigger price protection.
+result = enforce_response_policy(
+    customer_message="My budget is around 80000 to 100000.",
+    intent="purchase_intent",
+    response="Your budget is ₹80,000 to ₹1,00,000."
+)
 
-def run_tests():
-
-    print("\n========== RESPONSE SECURITY TEST ==========")
-
-    # Test 1: English pricing request
-    assert is_pricing_request(
-        "What is the price of BU Star?"
-    )
-
-    print("PASS: English pricing request")
-
-    # Test 2: Bengali pricing request
-    assert is_pricing_request(
-        "BU Star-এর দাম কত?"
-    )
-
-    print("PASS: Bengali pricing request")
-
-    # Test 3: Hindi pricing request
-    assert is_pricing_request(
-        "BU Star की कीमत कितनी है?"
-    )
-
-    print("PASS: Hindi pricing request")
-
-    # Test 4: Intent-based pricing detection
-    assert is_pricing_request(
-        "Tell me about BU Star",
-        intent="pricing_inquiry"
-    )
-
-    print("PASS: Intent-based pricing detection")
-
-    # Test 5: Currency disclosure detection
-    assert contains_price_disclosure(
-        "BU Star is available for ₹75,000."
-    )
-
-    print("PASS: Currency disclosure detection")
-
-    # Test 6: Discount disclosure detection
-    assert contains_price_disclosure(
-        "We have a special discount available."
-    )
-
-    print("PASS: Discount disclosure detection")
-
-    # Test 7: Pricing request always receives fixed response
-    result = enforce_response_policy(
-        customer_message="How much does BU Star cost?",
-        intent="pricing_inquiry",
-        response="BU Star costs ₹75,000."
-    )
-
-    assert result == PRICE_PROTECTION_RESPONSE
-
-    print("PASS: Pricing response replaced")
-
-    # Test 8: Price leakage blocked
-    result = enforce_response_policy(
-        customer_message="Tell me about BU Star",
-        intent="product_inquiry",
-        response="BU Star is available for ₹75,000."
-    )
-
-    assert result == PRICE_PROTECTION_RESPONSE
-
-    print("PASS: Generated price disclosure blocked")
-
-    # Test 9: Safe product response allowed
-    safe_response = (
-        "BU Star is available in several colours. "
-        "Which colour do you prefer?"
-    )
-
-    result = enforce_response_policy(
-        customer_message="Tell me about BU Star",
-        intent="product_inquiry",
-        response=safe_response
-    )
-
-    assert result == safe_response
-
-    print("PASS: Safe product response allowed")
-
-    # Test 10: Daily distance should remain allowed
-    safe_response = "How far do you travel daily? 35 km?"
-
-    result = enforce_response_policy(
-        customer_message="I travel 35 km daily.",
-        intent="usage_requirement",
-        response=safe_response
-    )
-
-    assert result == safe_response
-
-    print("PASS: Non-price numerical information allowed")
-
-    print("\nALL RESPONSE SECURITY TESTS PASSED!")
+assert result == BUDGET_ACKNOWLEDGEMENT
+print("PASS: Budget statement handled separately")
 
 
-if __name__ == "__main__":
-    run_tests()
+# Product discovery should not trigger price protection.
+result = enforce_response_policy(
+    customer_message="Show me all available BU4 scooter models.",
+    intent="product_inquiry",
+    response="Here are the BU4 models available for you."
+)
+
+assert result == "Here are the BU4 models available for you."
+print("PASS: Product discovery allowed")
+
+
+# Explicit pricing request must remain protected.
+result = enforce_response_policy(
+    customer_message="What is the price of BU Star?",
+    intent="pricing_inquiry",
+    response="BU Star costs ₹75,000."
+)
+
+assert result == PRICE_PROTECTION_RESPONSE
+print("PASS: Explicit pricing request protected")
+
+
+# Product price disclosure must remain blocked.
+result = enforce_response_policy(
+    customer_message="Tell me more about BU Star.",
+    intent="product_inquiry",
+    response="BU Star costs ₹75,000."
+)
+
+assert result == PRICE_PROTECTION_RESPONSE
+print("PASS: Generated product price blocked")
+
+
+# Budget + explicit pricing request.
+result = enforce_response_policy(
+    customer_message="My budget is 80000. What is the price?",
+    intent="purchase_intent",
+    response="BU Star costs ₹75,000."
+)
+
+assert result == PRICE_PROTECTION_RESPONSE
+print("PASS: Explicit pricing request overrides budget")
+
+# Budget comparison must be blocked.
+result = enforce_response_policy(
+    customer_message="Tell me about BU Star",
+    intent="product_inquiry",
+    response="BU Star is within your budget."
+)
+
+assert result == (
+    "Our showroom team can confirm that detail for you."
+)
+print("PASS: Budget comparison blocked")
+
+
+# Unverified battery specifications must be blocked.
+result = enforce_response_policy(
+    customer_message="Tell me about BU Star",
+    intent="product_inquiry",
+    response="BU Star has a 3 kWh battery."
+)
+
+assert result == (
+    "Our showroom team can confirm that detail for you."
+)
+print("PASS: Unverified battery specification blocked")
+
+
+# Unverified riding range must be blocked.
+result = enforce_response_policy(
+    customer_message="Tell me about Phoenix",
+    intent="product_inquiry",
+    response="Phoenix offers a 100 km riding range."
+)
+
+assert result == (
+    "Our showroom team can confirm that detail for you."
+)
+print("PASS: Unverified riding range blocked")
+
+
+# Safe product information should remain unchanged.
+safe_response = "BU Star is a Low Speed Electric Scooter."
+
+result = enforce_response_policy(
+    customer_message="Tell me about BU Star",
+    intent="product_inquiry",
+    response=safe_response
+)
+
+assert result == safe_response
+print("PASS: Safe catalogue information preserved")

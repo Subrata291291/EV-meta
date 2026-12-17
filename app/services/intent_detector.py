@@ -8,6 +8,11 @@ from groq import AsyncGroq
 from dotenv import load_dotenv
 
 from app.services.agent_state import AgentState
+from app.services.product_catalogue import (
+    build_model_list_response,
+    get_all_colours,
+    is_colour_available_for_model,
+)
 
 
 load_dotenv()
@@ -21,19 +26,15 @@ PRICE_RESPONSE = (
     "Our showroom team will share the pricing details with you directly."
 )
 
-MODEL_LIST_RESPONSE = (
-    "Here are the BU4 vehicles listed in our catalogue:\n\n"
-    "1. BU Dodo – Low Speed Electric Scooter\n"
-    "2. BU Star – Low Speed Electric Scooter\n"
-    "3. BU Shine – Low Speed Electric Scooter\n"
-    "4. Phoenix – High Speed Electric Scooter\n"
-    "5. URON – Upcoming Electric Motorcycle\n\n"
-    "Would you like to know more about any of these models?"
+TEST_RIDE_RESPONSE = (
+    "Certainly! Our showroom team can help you arrange "
+    "a test ride. May I know your preferred location?"
 )
 
 HANDOFF_RESPONSE = (
-    "Certainly! Our showroom team will assist you. "
-    "They will connect with you shortly."
+    "I can help you with your request. "
+    "Please contact the ATOZ Auto Hub showroom directly "
+    "for assistance from our team."
 )
 
 GREETING_RESPONSE = (
@@ -166,14 +167,7 @@ MODEL_NAMES = [
 ]
 
 
-COLOURS = [
-    "Black",
-    "White",
-    "Red",
-    "Blue",
-    "Grey",
-    "Green",
-]
+COLOURS = get_all_colours()
 
 
 # ==================================================
@@ -197,6 +191,24 @@ PRICING_PATTERNS = [
     r"\bhow much does it cost\b",
 ]
 
+PRODUCT_BUDGET_PATTERNS = [
+    r"\bavailable\s+(?:for|under|below|within)\b",
+    r"\b(?:under|below|less than)\s*(?:₹|rs\.?\s*)?\d",
+    r"\bfit\s+(?:within\s+)?my\s+budget\b",
+    r"\bwithin\s+my\s+budget\b",
+    r"\bcheapest\b",
+    r"\blowest\s+(?:price|cost|rate)\b",
+    r"\baffordable\s+(?:model|scooter|vehicle)\b",
+]
+
+TEST_RIDE_PATTERNS = [
+    r"\btest\s*ride\b",
+    r"\bbook\s+(?:a\s+)?(?:test\s*ride|ride)\b",
+    r"\barrange\s+(?:a\s+)?test\s*ride\b",
+    r"\bschedule\s+(?:a\s+)?test\s*ride\b",
+    r"\btry\s+(?:the\s+)?(?:scooter|vehicle|model)\b",
+]
+
 HANDOFF_PATTERNS = [
     r"\bhuman\b",
     r"\breal person\b",
@@ -207,6 +219,15 @@ HANDOFF_PATTERNS = [
     r"\bcontact your team\b",
     r"\bspeak to an agent\b",
     r"\bconnect me to",
+    r"\bshowroom manager\b",
+    r"\bsales manager\b",
+    r"\bsales executive\b",
+    r"\bsales representative\b",
+    r"\bsales agent\b",
+    r"\bshowroom staff\b",
+    r"\btalk to (?:your )?(?:sales|showroom) team\b",
+    r"\bspeak to (?:your )?(?:sales|showroom) team\b",
+    r"\bconnect me with (?:a )?(?:person|representative|executive)\b",
 ]
 
 PURCHASE_PATTERNS = [
@@ -243,6 +264,7 @@ MODEL_LIST_PATTERNS = [
     r"\bshow (?:me )?all\b",
     r"\bwhat (?:products|vehicles|scooters|bikes) do you have\b",
     r"\bwhich (?:products|vehicles|scooters|bikes) do you have\b",
+    r"\bwhich (?:electric )?(?:scooters|vehicles|bikes) do you have\b",
     r"\blist (?:the )?(?:available )?(?:models|products)\b",
     r"\bhow many models\b",
     r"\bmodel list\b",
@@ -456,22 +478,72 @@ def deterministic_detection(
     colour = extract_colour(message)
     distance = extract_distance(message)
 
-    # Preserve explicitly mentioned customer preferences.
+    # Preserve explicitly mentioned model preference.
     if model:
         existing_data["preferred_model"] = model
 
+    # Validate an existing colour when the customer selects a model.
+    selected_model = existing_data.get("preferred_model")
+    existing_colour = existing_data.get("preferred_colour")
+
+    if (
+        selected_model
+        and existing_colour
+        and not is_colour_available_for_model(
+            selected_model,
+            existing_colour
+        )
+    ):
+        existing_data["preferred_colour"] = None
+
+    # Save a new colour only when it is valid for the selected model.
     if colour:
-        existing_data["preferred_colour"] = colour
+        if selected_model:
+            if is_colour_available_for_model(selected_model, colour):
+                existing_data["preferred_colour"] = colour
+        else:
+            # No model selected yet; retain the catalogue colour preference.
+            existing_data["preferred_colour"] = colour
+
+    if distance is not None:
+        existing_data["daily_distance_km"] = distance
 
     if distance is not None:
         existing_data["daily_distance_km"] = distance
 
     # ----------------------------------------------
+    # PRODUCT-SPECIFIC BUDGET / PRICING
+    # ----------------------------------------------
+
+    product_budget_question = (
+        model is not None
+        and (
+            re.search(
+                r"\b(?:under|below|within|less than|cheaper than)\s*[^0-9a-z]{0,3}\s*\d",
+                text,
+                re.IGNORECASE,
+            )
+            or re.search(
+                r"\b(?:fit|come|fall)\s+(?:within\s+)?my budget\b",
+                text,
+                re.IGNORECASE,
+            )
+            or re.search(
+                r"\b(?:affordable|budget[- ]friendly)\b",
+                text,
+                re.IGNORECASE,
+            )
+        )
+    )
+
+    # ----------------------------------------------
     # PRICING
     # ----------------------------------------------
 
-    if matches_any(text, PRICING_PATTERNS):
-
+    if (
+        product_budget_question
+        or matches_any(text, PRICING_PATTERNS)
+    ):
         return {
             "intent": "pricing_inquiry",
             "intent_confidence": 0.99,
@@ -480,7 +552,7 @@ def deterministic_detection(
             "should_handoff": False,
             "detection_method": "deterministic",
             "deterministic_response": PRICE_RESPONSE,
-            "reason": "Customer asked about pricing.",
+            "reason": "Customer asked about product pricing.",
         }
 
     # ----------------------------------------------
@@ -488,7 +560,6 @@ def deterministic_detection(
     # ----------------------------------------------
 
     if matches_any(text, HANDOFF_PATTERNS):
-
         return {
             "intent": "human_handoff",
             "intent_confidence": 0.99,
@@ -501,11 +572,29 @@ def deterministic_detection(
         }
 
     # ----------------------------------------------
+    # TEST RIDE
+    # ----------------------------------------------
+
+    if matches_any(text, TEST_RIDE_PATTERNS):
+
+        existing_data["test_ride_interest"] = True
+
+        return {
+            "intent": "test_ride",
+            "intent_confidence": 0.99,
+            "sentiment": "positive",
+            "extracted_data": existing_data,
+            "should_handoff": False,
+            "detection_method": "deterministic",
+            "deterministic_response": TEST_RIDE_RESPONSE,
+            "reason": "Customer requested a test ride.",
+        }
+
+    # ----------------------------------------------
     # PURCHASE INTENT
     # ----------------------------------------------
 
     if matches_any(text, PURCHASE_PATTERNS):
-
         return {
             "intent": "purchase_intent",
             "intent_confidence": 0.98,
@@ -522,7 +611,6 @@ def deterministic_detection(
     # ----------------------------------------------
 
     if matches_any(text, MODEL_LIST_PATTERNS):
-
         return {
             "intent": "product_inquiry",
             "intent_confidence": 0.98,
@@ -530,7 +618,7 @@ def deterministic_detection(
             "extracted_data": existing_data,
             "should_handoff": False,
             "detection_method": "deterministic",
-            "deterministic_response": MODEL_LIST_RESPONSE,
+            "deterministic_response": build_model_list_response(),
             "reason": "Customer requested the BU4 model list.",
         }
 
@@ -606,7 +694,6 @@ def deterministic_detection(
     # ----------------------------------------------
 
     if matches_any(text, GREETING_PATTERNS):
-
         return {
             "intent": "greeting",
             "intent_confidence": 0.99,
@@ -623,7 +710,6 @@ def deterministic_detection(
     # ----------------------------------------------
 
     if model or colour:
-
         return {
             "intent": "product_inquiry",
             "intent_confidence": 0.95,
@@ -645,7 +731,6 @@ def deterministic_detection(
     # ----------------------------------------------
 
     if is_contextual_affirmative(state, text):
-
         return {
             "intent": "product_inquiry",
             "intent_confidence": 0.95,
