@@ -64,20 +64,43 @@ def extract_messenger_events(payload: dict):
     if payload.get("object") != "page":
         return events
 
-    for entry in payload.get("entry", []):
+    entries = payload.get("entry", [])
+
+    if not isinstance(entries, list):
+        return events
+
+    for entry in entries:
+
+        if not isinstance(entry, dict):
+            continue
 
         page_id = entry.get("id")
+        messaging_events = entry.get("messaging", [])
 
-        for messaging_event in entry.get("messaging", []):
+        if not isinstance(messaging_events, list):
+            continue
+
+        for messaging_event in messaging_events:
+
+            if not isinstance(messaging_event, dict):
+                continue
 
             message = messaging_event.get("message", {})
+
+            if not isinstance(message, dict):
+                message = {}
 
             # Ignore messages sent by the Page itself.
             if message.get("is_echo"):
                 continue
 
-            sender_id = messaging_event.get("sender", {}).get("id")
-            recipient_id = messaging_event.get("recipient", {}).get("id")
+            sender_id = messaging_event.get(
+                "sender", {}
+            ).get("id")
+
+            recipient_id = messaging_event.get(
+                "recipient", {}
+            ).get("id")
 
             if not sender_id or not page_id:
                 continue
@@ -95,6 +118,72 @@ def extract_messenger_events(payload: dict):
 
 
 # --------------------------------------------------
+# WEBHOOK STRUCTURE DIAGNOSTICS
+# --------------------------------------------------
+
+def log_webhook_structure(payload: dict):
+
+    print("========== WEBHOOK DIAGNOSTICS ==========")
+
+    print("Payload object:", payload.get("object"))
+
+    entries = payload.get("entry", [])
+
+    print(
+        "Entry count:",
+        len(entries) if isinstance(entries, list) else "Not a list"
+    )
+
+    if not isinstance(entries, list):
+        print("ERROR: entry is not a list")
+        return
+
+    for index, entry in enumerate(entries):
+
+        if not isinstance(entry, dict):
+            print(f"Entry {index}: Invalid entry format")
+            continue
+
+        print(f"Entry {index} keys:", list(entry.keys()))
+        print("Entry Page ID:", entry.get("id"))
+
+        messaging_events = entry.get("messaging", [])
+
+        if not isinstance(messaging_events, list):
+            print("Messaging field is not a list")
+            continue
+
+        print("Messaging event count:", len(messaging_events))
+
+        for event_index, event in enumerate(messaging_events):
+
+            if not isinstance(event, dict):
+                continue
+
+            print(
+                f"Messaging event {event_index} keys:",
+                list(event.keys())
+            )
+
+            print(
+                "Has sender:",
+                bool(event.get("sender", {}).get("id"))
+            )
+
+            print(
+                "Has message:",
+                isinstance(event.get("message"), dict)
+            )
+
+            print(
+                "Has postback:",
+                isinstance(event.get("postback"), dict)
+            )
+
+    print("========== END DIAGNOSTICS ==========")
+
+
+# --------------------------------------------------
 # PROCESS CUSTOMER MESSAGE
 # --------------------------------------------------
 
@@ -105,13 +194,13 @@ async def process_customer_message(event: dict):
     message_text = event["message_text"]
     message_id = event["message_id"]
 
-    # Only process text messages for this first integration.
     if not message_text or not message_text.strip():
         print("Skipping empty or non-text message.")
         return
 
     # Ignore duplicate deliveries when a message ID is available.
     if message_id:
+
         if message_id in processed_message_ids:
             print("Duplicate message ignored:", message_id)
             return
@@ -135,6 +224,7 @@ async def process_customer_message(event: dict):
     )
 
     try:
+
         result = await send_messenger_message(
             page_id=page_id,
             recipient_psid=sender_id,
@@ -145,6 +235,7 @@ async def process_customer_message(event: dict):
         print("Meta response:", result)
 
     except Exception as error:
+
         print("Messenger reply failed:", str(error))
 
 
@@ -193,15 +284,31 @@ async def receive_message(
 
     try:
         payload = json.loads(body)
+
     except json.JSONDecodeError:
         raise HTTPException(
             status_code=400,
             detail="Invalid JSON payload"
         )
 
+    if not isinstance(payload, dict):
+        raise HTTPException(
+            status_code=400,
+            detail="Webhook payload must be a JSON object"
+        )
+
     print("========== VERIFIED MESSENGER WEBHOOK ==========")
 
+    # Print safe structural information only.
+    log_webhook_structure(payload)
+
+    # Extract customer events.
     events = extract_messenger_events(payload)
+
+    print("Extracted customer events:", len(events))
+
+    if not events:
+        print("WARNING: No Messenger message events extracted.")
 
     scheduled_count = 0
 
@@ -209,13 +316,14 @@ async def receive_message(
 
         print("Received event for Page:", event["page_id"])
 
-        # Schedule processing after returning webhook response.
         background_tasks.add_task(
             process_customer_message,
             event
         )
 
         scheduled_count += 1
+
+    print("Background tasks scheduled:", scheduled_count)
 
     return {
         "status": "received",
