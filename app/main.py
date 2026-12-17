@@ -9,23 +9,30 @@ from fastapi.responses import PlainTextResponse
 from dotenv import load_dotenv
 
 from app.messenger import send_messenger_message
-from app.services.ai_sales_agent import generate_ai_response
+from app.services.agent_graph import agent_graph
+
+from app.services.conversation_store import (
+    get_or_create_customer,
+    get_or_create_conversation,
+    get_recent_conversation_history,
+    save_message,
+)
+
+from app.services.lead_store import upsert_lead
+from app.services.response_guard import enforce_response_policy
 
 
 load_dotenv()
 
 app = FastAPI(title="EV Showroom AI")
 
-
 VERIFY_TOKEN = os.getenv("META_WEBHOOK_VERIFY_TOKEN")
 APP_SECRET = os.getenv("META_APP_SECRET")
 
 
-# Temporary in-memory duplicate protection.
-# Production: replace with Supabase persistent storage.
-processed_message_ids = set()
-MAX_PROCESSED_MESSAGES = 10000
-
+# --------------------------------------------------
+# HOME
+# --------------------------------------------------
 
 @app.get("/")
 def home():
@@ -119,7 +126,7 @@ def extract_messenger_events(payload: dict):
                 "recipient_id": recipient_id,
                 "message_text": message.get("text"),
                 "message_id": message.get("mid"),
-                "timestamp": messaging_event.get("timestamp")
+                "timestamp": messaging_event.get("timestamp"),
             })
 
     return events
@@ -202,24 +209,14 @@ async def process_customer_message(event: dict):
 
     page_id = event["page_id"]
     sender_id = event["sender_id"]
-    message_text = event["message_text"]
-    message_id = event["message_id"]
+    message_text = event.get("message_text")
+    message_id = event.get("message_id")
 
-    if not message_text or not message_text.strip():
+    if not isinstance(message_text, str) or not message_text.strip():
         print("Skipping empty or non-text message.")
         return
 
-    # Ignore duplicate deliveries when a message ID is available.
-    if message_id:
-
-        if message_id in processed_message_ids:
-            print("Duplicate message ignored:", message_id)
-            return
-
-        processed_message_ids.add(message_id)
-
-        if len(processed_message_ids) > MAX_PROCESSED_MESSAGES:
-            processed_message_ids.clear()
+    message_text = message_text.strip()
 
     print("========== CUSTOMER MESSAGE ==========")
     print("Page ID:", page_id)
@@ -227,25 +224,136 @@ async def process_customer_message(event: dict):
     print("Message:", message_text)
     print("Message ID:", message_id)
 
-    # Generate AI response using Groq.
+    # Initialize safely before database operations.
+    conversation_id = None
+    customer_id = None
+    detected_intent = None
+
+    fallback_response = (
+        "Thank you for contacting ATOZ Auto Hub! "
+        "Our team will assist you shortly."
+    )
+
+    reply_text = fallback_response
+
+    # --------------------------------------------------
+    # 1. SUPABASE: CUSTOMER + CONVERSATION + INCOMING
+    # --------------------------------------------------
+
     try:
 
-        reply_text = await generate_ai_response(
-            customer_message=message_text
+        customer = get_or_create_customer(
+            page_id=page_id,
+            sender_id=sender_id
         )
 
-        print("AI response generated successfully.")
+        customer_id = customer["id"]
+
+        conversation = get_or_create_conversation(
+            customer_id=customer_id,
+            page_id=page_id
+        )
+
+        conversation_id = conversation["id"]
+
+        # Load previous history before saving current message.
+        conversation_history = get_recent_conversation_history(
+            conversation_id=conversation_id,
+            limit=10
+        )
+
+        incoming_result = save_message(
+            conversation_id=conversation_id,
+            content=message_text,
+            direction="incoming",
+            meta_message_id=message_id
+        )
+
+        if incoming_result.get("duplicate"):
+            print("Duplicate webhook ignored:", message_id)
+            return
+
+        print("Incoming message saved.")
 
     except Exception as error:
 
-        print("AI generation failed:", str(error))
+        print("Supabase customer/message processing failed:", str(error))
+        conversation_id = None
 
-        reply_text = (
-            "Thank you for contacting ATOZ Auto Hub! "
-            "Our team will assist you shortly."
-        )
+    # --------------------------------------------------
+    # 2. LANGGRAPH: GENERATE AI RESPONSE
+    # --------------------------------------------------
 
-    # Send AI response through Facebook Messenger.
+    if conversation_id is not None:
+
+        try:
+
+            agent_result = await agent_graph.ainvoke({
+                "page_id": page_id,
+                "sender_id": sender_id,
+                "customer_id": customer_id,
+                "conversation_id": conversation_id,
+                "customer_message": message_text,
+                "conversation_history": conversation_history
+            })
+
+            # Capture detected intent safely.
+            detected_intent = agent_result.get("intent")
+
+            generated_response = agent_result.get("response")
+
+            if (
+                not isinstance(generated_response, str)
+                or not generated_response.strip()
+            ):
+                raise RuntimeError(
+                    "LangGraph returned an empty response"
+                )
+
+            reply_text = generated_response.strip()
+
+            print("Intent:", detected_intent)
+            print("Next action:", agent_result.get("next_action"))
+            print("AI response generated.")
+
+            # Save extracted customer requirements to Supabase.
+            extracted_data = agent_result.get("extracted_data", {})
+
+            if isinstance(extracted_data, dict):
+
+                lead_result = upsert_lead(
+                    customer_id=customer_id,
+                    conversation_id=conversation_id,
+                    extracted_data=extracted_data,
+                    intent=detected_intent
+                )
+
+                print(
+                    "Lead persistence status:",
+                    lead_result["status"]
+                )
+
+        except Exception as error:
+
+            print("LangGraph processing failed:", str(error))
+            reply_text = fallback_response
+
+    # --------------------------------------------------
+    # 3. SERVER-SIDE RESPONSE SECURITY
+    # --------------------------------------------------
+
+    reply_text = enforce_response_policy(
+        customer_message=message_text,
+        intent=detected_intent,
+        response=reply_text
+    )
+
+    print("Response security check completed.")
+
+    # --------------------------------------------------
+    # 4. MESSENGER: SEND RESPONSE
+    # --------------------------------------------------
+
     try:
 
         result = await send_messenger_message(
@@ -255,11 +363,37 @@ async def process_customer_message(event: dict):
         )
 
         print("Messenger reply sent successfully.")
-        print("Meta response:", result)
+
+        # --------------------------------------------------
+        # 5. SUPABASE: SAVE OUTGOING MESSAGE
+        # --------------------------------------------------
+
+        if conversation_id is not None:
+
+            meta_response = result if isinstance(result, dict) else {}
+
+            save_message(
+                conversation_id=conversation_id,
+                content=reply_text,
+                direction="outgoing",
+                meta_message_id=meta_response.get("message_id")
+            )
+
+            print("Outgoing message saved.")
+
+        else:
+
+            print(
+                "Outgoing message was sent, "
+                "but could not be saved because conversation was unavailable."
+            )
 
     except Exception as error:
 
-        print("Messenger reply failed:", str(error))
+        print(
+            "Messenger reply or outgoing persistence failed:",
+            str(error)
+        )
 
 
 # --------------------------------------------------
