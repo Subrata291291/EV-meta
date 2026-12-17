@@ -1,29 +1,81 @@
 
 import os
+import re
 import json
+from typing import Any
 
 from groq import AsyncGroq
 from dotenv import load_dotenv
 
 from app.services.agent_state import AgentState
 
+
 load_dotenv()
 
+
+# ==================================================
+# RESPONSE CONSTANTS
+# ==================================================
+
+PRICE_RESPONSE = (
+    "Our showroom team will share the pricing details with you directly."
+)
+
+MODEL_LIST_RESPONSE = (
+    "Here are the BU4 vehicles listed in our catalogue:\n\n"
+    "1. BU Dodo – Low Speed Electric Scooter\n"
+    "2. BU Star – Low Speed Electric Scooter\n"
+    "3. BU Shine – Low Speed Electric Scooter\n"
+    "4. Phoenix – High Speed Electric Scooter\n"
+    "5. URON – Upcoming Electric Motorcycle\n\n"
+    "Would you like to know more about any of these models?"
+)
+
+HANDOFF_RESPONSE = (
+    "Certainly! Our showroom team will assist you. "
+    "They will connect with you shortly."
+)
+
+GREETING_RESPONSE = (
+    "Hello! Welcome to ATOZ Auto Hub. "
+    "How can I help you explore our BU4 electric vehicles?"
+)
+
+PURCHASE_RESPONSE = (
+    "Certainly! I can help you explore our BU4 electric vehicles. "
+    "Which model are you interested in?"
+)
+
+CONTEXTUAL_INTEREST_RESPONSE = (
+    "Great! I'd be happy to help you explore our models. "
+    "Which BU4 model would you like to know more about?"
+)
+
+
+# ==================================================
+# LLM CONFIGURATION
+# ==================================================
+
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
-GROQ_MODEL = os.getenv("GROQ_MODEL")
+GROQ_MODEL = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
 
-if not GROQ_API_KEY or not GROQ_MODEL:
-    raise ValueError("GROQ_API_KEY or GROQ_MODEL is missing.")
+groq_client = (
+    AsyncGroq(api_key=GROQ_API_KEY)
+    if GROQ_API_KEY
+    else None
+)
 
-client = AsyncGroq(api_key=GROQ_API_KEY)
 
+# ==================================================
+# LLM INTENT PROMPT
+# ==================================================
 
 INTENT_PROMPT = """
-You are an intelligent intent detection engine for an EV showroom AI sales agent.
+You are an intent detection and customer information extraction
+system for ATOZ Auto Hub, a BU4 electric vehicle dealership.
 
-Analyze the customer's message and conversation history.
-
-Identify the customer's primary intent.
+Your task is to understand the customer's latest message using
+the complete conversation history.
 
 Allowed intents:
 - product_inquiry
@@ -39,54 +91,52 @@ Allowed intents:
 - general_question
 - other
 
-Allowed sentiments:
-- positive
-- neutral
-- negative
-- frustrated
-
-Extract customer requirements when available:
-- preferred_model
-- preferred_colour
-- intended_usage
-- daily_distance_km
-- desired_range_km
-- budget_min
-- budget_max
-- location
-- purchase_timeline
-- test_ride_interest
-
 Rules:
-1. Understand meaning, not just keywords.
-2. Use conversation history to understand incomplete messages.
-3. Never invent missing customer information.
-4. Use null when information is unavailable.
-5. Do not confuse product price with customer budget.
-6. If the customer asks for product price, classify as pricing_inquiry.
-7. If the customer requests a human representative, classify as human_handoff.
-8. Extract only information explicitly stated or clearly implied.
-9. Return valid JSON only. No Markdown or explanations.
 
-Return this exact JSON structure:
+1. Never invent product specifications, availability, stock,
+   range, battery details, or other vehicle information.
+
+2. Never provide, estimate, confirm, compare, or reveal any
+   product price, selling price, showroom price, quotation,
+   offer, or discount.
+
+3. If the customer asks about price, identify pricing_inquiry.
+   The application will provide the approved fixed response.
+
+4. You may extract the customer's approximate budget.
+   Never compare that budget with product prices.
+
+5. Extract customer preferences only when explicitly stated.
+
+6. Identify purchase intent when the customer clearly expresses
+   an intention to buy or purchase.
+
+7. A generic affirmative such as "yes" must be interpreted
+   using conversation history, not in isolation.
+
+8. Do not assume that an interested customer has selected
+   a particular vehicle.
+
+Return ONLY valid JSON in this structure:
+
 {
-  "intent": "product_inquiry",
-  "intent_confidence": 0.95,
-  "sentiment": "positive",
-  "extracted_data": {
-    "preferred_model": null,
-    "preferred_colour": null,
-    "intended_usage": null,
-    "daily_distance_km": null,
-    "desired_range_km": null,
-    "budget_min": null,
-    "budget_max": null,
-    "location": null,
-    "purchase_timeline": null,
-    "test_ride_interest": null
-  },
-  "should_handoff": false,
-  "reason": "Brief explanation of detected intent"
+    "intent": "one_allowed_intent",
+    "intent_confidence": 0.0,
+    "sentiment": "positive",
+    "extracted_data": {
+        "preferred_model": null,
+        "preferred_colour": null,
+        "intended_usage": null,
+        "daily_distance_km": null,
+        "desired_range_km": null,
+        "budget_min": null,
+        "budget_max": null,
+        "location": null,
+        "purchase_timeline": null,
+        "test_ride_interest": null
+    },
+    "should_handoff": false,
+    "reason": "Short explanation"
 }
 """
 
@@ -106,104 +156,670 @@ ALLOWED_INTENTS = {
     "other",
 }
 
-ALLOWED_SENTIMENTS = {
-    "positive",
-    "neutral",
-    "negative",
-    "frustrated",
-}
+
+MODEL_NAMES = [
+    "BU Dodo",
+    "BU Star",
+    "BU Shine",
+    "Phoenix",
+    "URON",
+]
 
 
-async def intent_detection_node(state: AgentState) -> dict:
-    customer_message = state.get("customer_message", "").strip()
+COLOURS = [
+    "Black",
+    "White",
+    "Red",
+    "Blue",
+    "Grey",
+    "Green",
+]
 
-    if not customer_message:
+
+# ==================================================
+# REGEX PATTERNS
+# ==================================================
+
+PRICING_PATTERNS = [
+    r"\bprice\b",
+    r"\bcost\b",
+    r"\bhow much\b",
+    r"\bpricing\b",
+    r"\bselling price\b",
+    r"\bshowroom price\b",
+    r"\bon road price\b",
+    r"\bquotation\b",
+    r"\bdiscount\b",
+    r"\boffer price\b",
+    r"\bemi amount\b",
+    r"\bmonthly emi\b",
+    r"\bwhat is the rate\b",
+    r"\bhow much does it cost\b",
+]
+
+HANDOFF_PATTERNS = [
+    r"\bhuman\b",
+    r"\breal person\b",
+    r"\blive agent\b",
+    r"\bcustomer support\b",
+    r"\btalk to someone\b",
+    r"\bcall me\b",
+    r"\bcontact your team\b",
+    r"\bspeak to an agent\b",
+    r"\bconnect me to",
+]
+
+PURCHASE_PATTERNS = [
+    r"\bi want to buy\b",
+    r"\bi want to purchase\b",
+    r"\bready to buy\b",
+    r"\bplanning to buy\b",
+    r"\blooking to buy\b",
+    r"\binterested in buying\b",
+    r"\bwant to get an electric\b",
+    r"\bi wish to buy\b",
+    r"\bi would like to buy\b",
+    r"\bwant to purchase\b",
+]
+
+BUDGET_PATTERNS = [
+    r"\bmy budget\b",
+    r"\bbudget is\b",
+    r"\bbudget around\b",
+    r"\bwithin my budget\b",
+    r"\bi can spend\b",
+    r"\bi can afford\b",
+    r"\bmaximum budget\b",
+    r"\bminimum budget\b",
+    r"\bup to \d",
+]
+
+MODEL_LIST_PATTERNS = [
+    r"\bwhat models\b",
+    r"\bwhich models\b",
+    r"\ball models\b",
+    r"\bavailable models\b",
+    r"\bshow me (?:all )?(?:the )?(?:available )?(?:bu4 )?(?:electric )?(?:scooter )?models\b",
+    r"\bshow (?:me )?all\b",
+    r"\bwhat (?:products|vehicles|scooters|bikes) do you have\b",
+    r"\bwhich (?:products|vehicles|scooters|bikes) do you have\b",
+    r"\blist (?:the )?(?:available )?(?:models|products)\b",
+    r"\bhow many models\b",
+    r"\bmodel list\b",
+    r"\bshow me.*(?:models|scooters|vehicles)\b",
+    r"\bavailable bu4\b",
+]
+
+GREETING_PATTERNS = [
+    r"^hi$",
+    r"^hello$",
+    r"^hey$",
+    r"^good morning$",
+    r"^good afternoon$",
+    r"^good evening$",
+]
+
+DISTANCE_PATTERNS = [
+    r"\b(\d+(?:\.\d+)?)\s*(?:km|kilometers|kilometres)\s*(?:every day|daily|per day)\b",
+    r"\b(?:daily|every day|per day)\s*(?:travel|commute|ride)?\s*(\d+(?:\.\d+)?)\s*(?:km|kilometers|kilometres)\b",
+    r"\bi travel around (\d+(?:\.\d+)?)\s*(?:km|kilometers|kilometres)\b",
+]
+
+
+# ==================================================
+# HELPER FUNCTIONS
+# ==================================================
+
+def matches_any(text: str, patterns: list[str]) -> bool:
+    text = text.lower().strip()
+
+    return any(
+        re.search(pattern, text, re.IGNORECASE)
+        for pattern in patterns
+    )
+
+
+def extract_model(text: str) -> str | None:
+
+    for model in MODEL_NAMES:
+
+        if re.search(
+            rf"\b{re.escape(model)}\b",
+            text,
+            re.IGNORECASE,
+        ):
+            return model
+
+    return None
+
+
+def extract_colour(text: str) -> str | None:
+
+    for colour in COLOURS:
+
+        if re.search(
+            rf"\b{re.escape(colour)}\b",
+            text,
+            re.IGNORECASE,
+        ):
+            return colour
+
+    return None
+
+
+def parse_amount(value: str) -> int | None:
+
+    if not value:
+        return None
+
+    cleaned = value.lower().replace(",", "").strip()
+
+    match = re.search(
+        r"(\d+(?:\.\d+)?)\s*(lakh|lac|k)?",
+        cleaned,
+    )
+
+    if not match:
+        return None
+
+    amount = float(match.group(1))
+    unit = match.group(2)
+
+    if unit in ("lakh", "lac"):
+        amount *= 100000
+
+    elif unit == "k":
+        amount *= 1000
+
+    return int(amount)
+
+
+def extract_budget(text: str) -> dict[str, int | None]:
+
+    numbers = re.findall(
+        r"\d+(?:,\d{3})*(?:\.\d+)?\s*(?:lakh|lac|k)?",
+        text.lower(),
+    )
+
+    amounts = []
+
+    for number in numbers:
+
+        amount = parse_amount(number)
+
+        if amount is not None:
+            amounts.append(amount)
+
+    if not amounts:
         return {
-            "intent": "other",
-            "intent_confidence": 0.0,
-            "sentiment": "neutral",
-            "extracted_data": {},
-            "should_handoff": False,
-            "errors": state.get("errors", []) + [
-                "Customer message is empty."
-            ],
+            "budget_min": None,
+            "budget_max": None,
         }
+
+    if len(amounts) >= 2:
+
+        return {
+            "budget_min": min(amounts),
+            "budget_max": max(amounts),
+        }
+
+    return {
+        "budget_min": None,
+        "budget_max": amounts[0],
+    }
+
+
+def extract_distance(text: str) -> float | None:
+
+    for pattern in DISTANCE_PATTERNS:
+
+        match = re.search(
+            pattern,
+            text.lower(),
+            re.IGNORECASE,
+        )
+
+        if match:
+            return float(match.group(1))
+
+    return None
+
+
+def is_contextual_affirmative(
+    state: AgentState,
+    text: str,
+) -> bool:
+
+    normalized_text = re.sub(
+        r"[^\w\s]",
+        "",
+        text.lower()
+    ).strip()
+
+    affirmative_phrases = {
+        "yes",
+        "yes please",
+        "yes i am interested",
+        "yes im interested",
+        "sure",
+        "of course",
+        "definitely",
+        "i am interested",
+        "im interested",
+    }
+
+    if normalized_text not in affirmative_phrases:
+        return False
 
     history = state.get("conversation_history", [])
 
-    messages = [
-        {
-            "role": "system",
-            "content": INTENT_PROMPT,
-        },
-        {
-            "role": "user",
-            "content": json.dumps(
-                {
-                    "conversation_history": history[-10:],
-                    "current_customer_message": customer_message,
-                },
-                ensure_ascii=False,
-            ),
-        },
+    last_assistant_message = next(
+        (
+            item.get("content", "")
+            for item in reversed(history)
+            if item.get("role") == "assistant"
+        ),
+        "",
+    )
+
+    previous_text = last_assistant_message.lower()
+
+    contextual_questions = [
+        "would you like to know more",
+        "would you like to explore",
+        "interested in any of these models",
+        "which model would you like to know",
     ]
 
-    try:
-        response = await client.chat.completions.create(
-            model=GROQ_MODEL,
-            messages=messages,
-            temperature=0.1,
-            max_tokens=600,
-            response_format={"type": "json_object"},
-        )
+    return any(
+        phrase in previous_text
+        for phrase in contextual_questions
+    )
 
-        raw_result = response.choices[0].message.content
 
-        if not raw_result:
-            raise ValueError("Groq returned an empty response.")
+# ==================================================
+# DETERMINISTIC DETECTION
+# ==================================================
 
-        result = json.loads(raw_result)
+def deterministic_detection(
+    state: AgentState,
+    message: str,
+) -> dict[str, Any] | None:
 
-        intent = result.get("intent", "other")
-        sentiment = result.get("sentiment", "neutral")
+    text = message.lower().strip()
 
-        if intent not in ALLOWED_INTENTS:
-            intent = "other"
+    existing_data = dict(
+        state.get("extracted_data", {})
+    )
 
-        if sentiment not in ALLOWED_SENTIMENTS:
-            sentiment = "neutral"
+    model = extract_model(message)
+    colour = extract_colour(message)
+    distance = extract_distance(message)
 
-        confidence = float(
-            result.get("intent_confidence", 0.0)
-        )
-        confidence = max(0.0, min(1.0, confidence))
+    # Preserve explicitly mentioned customer preferences.
+    if model:
+        existing_data["preferred_model"] = model
 
-        extracted_data = result.get("extracted_data", {})
+    if colour:
+        existing_data["preferred_colour"] = colour
 
-        if not isinstance(extracted_data, dict):
-            extracted_data = {}
+    if distance is not None:
+        existing_data["daily_distance_km"] = distance
 
-        should_handoff = (
-            intent == "human_handoff"
-            or result.get("should_handoff") is True
-        )
+    # ----------------------------------------------
+    # PRICING
+    # ----------------------------------------------
+
+    if matches_any(text, PRICING_PATTERNS):
 
         return {
-            "intent": intent,
-            "intent_confidence": confidence,
-            "sentiment": sentiment,
-            "extracted_data": extracted_data,
-            "should_handoff": should_handoff,
+            "intent": "pricing_inquiry",
+            "intent_confidence": 0.99,
+            "sentiment": "neutral",
+            "extracted_data": existing_data,
+            "should_handoff": False,
+            "detection_method": "deterministic",
+            "deterministic_response": PRICE_RESPONSE,
+            "reason": "Customer asked about pricing.",
         }
 
-    except Exception as e:
+    # ----------------------------------------------
+    # HUMAN HANDOFF
+    # ----------------------------------------------
+
+    if matches_any(text, HANDOFF_PATTERNS):
+
+        return {
+            "intent": "human_handoff",
+            "intent_confidence": 0.99,
+            "sentiment": "neutral",
+            "extracted_data": existing_data,
+            "should_handoff": True,
+            "detection_method": "deterministic",
+            "deterministic_response": HANDOFF_RESPONSE,
+            "reason": "Customer requested human assistance.",
+        }
+
+    # ----------------------------------------------
+    # PURCHASE INTENT
+    # ----------------------------------------------
+
+    if matches_any(text, PURCHASE_PATTERNS):
+
+        return {
+            "intent": "purchase_intent",
+            "intent_confidence": 0.98,
+            "sentiment": "positive",
+            "extracted_data": existing_data,
+            "should_handoff": False,
+            "detection_method": "deterministic",
+            "deterministic_response": PURCHASE_RESPONSE,
+            "reason": "Customer explicitly expressed purchase intent.",
+        }
+
+    # ----------------------------------------------
+    # MODEL LISTING
+    # ----------------------------------------------
+
+    if matches_any(text, MODEL_LIST_PATTERNS):
+
+        return {
+            "intent": "product_inquiry",
+            "intent_confidence": 0.98,
+            "sentiment": "positive",
+            "extracted_data": existing_data,
+            "should_handoff": False,
+            "detection_method": "deterministic",
+            "deterministic_response": MODEL_LIST_RESPONSE,
+            "reason": "Customer requested the BU4 model list.",
+        }
+
+    # ----------------------------------------------
+    # BUDGET
+    # ----------------------------------------------
+
+    if matches_any(text, BUDGET_PATTERNS):
+
+        budget = extract_budget(message)
+
+        existing_data.update({
+            key: value
+            for key, value in budget.items()
+            if value is not None
+        })
+
+        if model:
+            response = (
+                f"Thank you for sharing your budget and interest "
+                f"in {model}. Our showroom team can assist you "
+                "with further details. Would you like to arrange "
+                "a test ride?"
+            )
+        else:
+            response = (
+                "Thank you for sharing your budget. "
+                "Which BU4 model are you interested in?"
+            )
+
+        return {
+            "intent": "usage_requirement",
+            "intent_confidence": 0.96,
+            "sentiment": "positive",
+            "extracted_data": existing_data,
+            "should_handoff": False,
+            "detection_method": "deterministic",
+            "deterministic_response": response,
+            "reason": "Customer shared a budget requirement.",
+        }
+
+    # ----------------------------------------------
+    # DAILY TRAVEL DISTANCE
+    # ----------------------------------------------
+
+    if distance is not None:
+
+        if model:
+            response = (
+                f"Thank you for sharing your daily travel "
+                f"requirement and interest in {model}. "
+                "Would you like to arrange a test ride?"
+            )
+        else:
+            response = (
+                "Thank you for sharing your daily travel "
+                "requirement. Which BU4 model are you interested in?"
+            )
+
+        return {
+            "intent": "usage_requirement",
+            "intent_confidence": 0.96,
+            "sentiment": "positive",
+            "extracted_data": existing_data,
+            "should_handoff": False,
+            "detection_method": "deterministic",
+            "deterministic_response": response,
+            "reason": "Customer shared daily travel distance.",
+        }
+
+    # ----------------------------------------------
+    # GREETING
+    # ----------------------------------------------
+
+    if matches_any(text, GREETING_PATTERNS):
+
+        return {
+            "intent": "greeting",
+            "intent_confidence": 0.99,
+            "sentiment": "positive",
+            "extracted_data": existing_data,
+            "should_handoff": False,
+            "detection_method": "deterministic",
+            "deterministic_response": GREETING_RESPONSE,
+            "reason": "Customer sent a greeting.",
+        }
+
+    # ----------------------------------------------
+    # MODEL OR COLOUR MENTION
+    # ----------------------------------------------
+
+    if model or colour:
+
+        return {
+            "intent": "product_inquiry",
+            "intent_confidence": 0.95,
+            "sentiment": "positive",
+            "extracted_data": existing_data,
+            "should_handoff": False,
+            "detection_method": "deterministic",
+            "deterministic_response": (
+                f"Thank you for your interest in "
+                f"{model or 'our BU4 vehicle'}. "
+                "Our showroom team can assist you with further details. "
+                "Would you like to arrange a test ride?"
+            ),
+            "reason": "Customer mentioned a specific model or colour.",
+        }
+
+    # ----------------------------------------------
+    # CONTEXTUAL AFFIRMATIVE
+    # ----------------------------------------------
+
+    if is_contextual_affirmative(state, text):
+
+        return {
+            "intent": "product_inquiry",
+            "intent_confidence": 0.95,
+            "sentiment": "positive",
+            "extracted_data": existing_data,
+            "should_handoff": False,
+            "detection_method": "deterministic",
+            "deterministic_response": CONTEXTUAL_INTEREST_RESPONSE,
+            "reason": (
+                "Customer expressed interest in response "
+                "to the previous model question."
+            ),
+        }
+
+    return None
+
+
+# ==================================================
+# LLM FALLBACK
+# ==================================================
+
+async def intent_detection_node(
+    state: AgentState,
+) -> dict[str, Any]:
+
+    message = state.get("customer_message", "")
+
+    # First try deterministic detection.
+    deterministic_result = deterministic_detection(
+        state,
+        message,
+    )
+
+    if deterministic_result:
+
+        print("\n========== DETERMINISTIC INTENT DETECTION ==========")
+        print("INTENT:", deterministic_result["intent"])
+        print("METHOD:", deterministic_result["detection_method"])
+
+        return deterministic_result
+
+    # If no API key is available, use safe fallback.
+    if not groq_client:
+
+        print("Groq API key missing. Using fallback.")
+
         return {
             "intent": "other",
             "intent_confidence": 0.0,
             "sentiment": "neutral",
-            "extracted_data": {},
+            "extracted_data": state.get("extracted_data", {}),
             "should_handoff": False,
-            "errors": state.get("errors", []) + [
-                f"Intent detection failed: {str(e)}"
+            "detection_method": "fallback",
+            "deterministic_response": (
+                "Thank you for contacting ATOZ Auto Hub. "
+                "Our team will be happy to assist you."
+            ),
+            "reason": "Groq API key unavailable.",
+        }
+
+    # Prepare recent conversation history.
+    history = state.get("conversation_history", [])
+
+    recent_history = history[-10:]
+
+    history_text = "\n".join(
+        f"{item.get('role', 'unknown')}: {item.get('content', '')}"
+        for item in recent_history
+    )
+
+    user_prompt = f"""
+Conversation history:
+
+{history_text}
+
+Latest customer message:
+
+{message}
+
+Detect the intent and extract customer information.
+
+Return only valid JSON.
+"""
+
+    try:
+
+        completion = await groq_client.chat.completions.create(
+            model=GROQ_MODEL,
+            messages=[
+                {
+                    "role": "system",
+                    "content": INTENT_PROMPT,
+                },
+                {
+                    "role": "user",
+                    "content": user_prompt,
+                },
             ],
+            temperature=0.1,
+            max_tokens=700,
+            response_format={
+                "type": "json_object"
+            },
+        )
+
+        content = completion.choices[0].message.content
+
+        result = json.loads(content)
+
+        detected_intent = result.get("intent", "other")
+
+        if detected_intent not in ALLOWED_INTENTS:
+            detected_intent = "other"
+
+        confidence = result.get("intent_confidence", 0.0)
+
+        try:
+            confidence = float(confidence)
+        except (TypeError, ValueError):
+            confidence = 0.0
+
+        confidence = max(0.0, min(confidence, 1.0))
+
+        extracted_data = dict(
+            state.get("extracted_data", {})
+        )
+
+        llm_extracted_data = result.get(
+            "extracted_data",
+            {},
+        )
+
+        if isinstance(llm_extracted_data, dict):
+
+            extracted_data.update({
+                key: value
+                for key, value in llm_extracted_data.items()
+                if value is not None and value != ""
+            })
+
+        print("\n========== LLM INTENT DETECTION ==========")
+        print("MODEL:", GROQ_MODEL)
+        print("INTENT:", detected_intent)
+        print("CONFIDENCE:", confidence)
+
+        return {
+            "intent": detected_intent,
+            "intent_confidence": confidence,
+            "sentiment": result.get("sentiment", "neutral"),
+            "extracted_data": extracted_data,
+            "should_handoff": bool(
+                result.get("should_handoff", False)
+            ),
+            "detection_method": "llm",
+            "reason": result.get("reason", ""),
+        }
+
+    except Exception as error:
+
+        print("\n========== INTENT DETECTION ERROR ==========")
+        print("ERROR:", str(error))
+
+        return {
+            "intent": "other",
+            "intent_confidence": 0.0,
+            "sentiment": "neutral",
+            "extracted_data": state.get("extracted_data", {}),
+            "should_handoff": False,
+            "detection_method": "fallback",
+            "deterministic_response": (
+                "Thank you for contacting ATOZ Auto Hub. "
+                "Our team will be happy to assist you. "
+                "Could you please share a little more information?"
+            ),
+            "reason": "LLM intent detection failed.",
+            "errors": [str(error)],
         }

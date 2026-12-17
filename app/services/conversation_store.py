@@ -1,4 +1,6 @@
 
+from datetime import datetime, timezone
+
 from app.services.database import supabase
 
 
@@ -101,13 +103,12 @@ def get_recent_conversation_history(
         supabase.table("messages")
         .select("direction, content, created_at")
         .eq("conversation_id", conversation_id)
+        .eq("processing_status", "completed")
         .order("created_at", desc=True)
         .limit(limit)
         .execute()
     )
 
-    # Database returns newest first.
-    # AI needs chronological order.
     records = list(reversed(result.data or []))
 
     history = []
@@ -133,6 +134,9 @@ def get_recent_conversation_history(
     return history
 
 
+# --------------------------------------------------
+# MESSAGE STORAGE
+# --------------------------------------------------
 
 def save_message(
     conversation_id: str,
@@ -148,20 +152,27 @@ def save_message(
     if direction not in ("incoming", "outgoing"):
         raise ValueError("Invalid message direction")
 
-    if not content or not content.strip():
+    if not isinstance(content, str) or not content.strip():
         raise ValueError("Message content cannot be empty")
 
     payload = {
         "conversation_id": conversation_id,
         "direction": direction,
         "message_type": message_type,
-        "content": content.strip()
+        "content": content.strip(),
+        "processing_status": (
+            "pending" if direction == "incoming" else "completed"
+        )
     }
+
+    if direction == "outgoing":
+        payload["processed_at"] = datetime.now(timezone.utc).isoformat()
 
     if meta_message_id:
         payload["meta_message_id"] = meta_message_id
 
     try:
+
         result = (
             supabase.table("messages")
             .insert(payload)
@@ -179,8 +190,6 @@ def save_message(
 
     except Exception as error:
 
-        # PostgreSQL unique constraint violation.
-        # SQLSTATE 23505 means duplicate key.
         error_code = getattr(error, "code", None)
 
         if error_code == "23505" and meta_message_id:
@@ -201,3 +210,96 @@ def save_message(
                 }
 
         raise
+
+
+# --------------------------------------------------
+# ATOMIC MESSAGE CLAIM
+# --------------------------------------------------
+
+def claim_message_for_processing(message_id: str) -> dict | None:
+
+    if not message_id:
+        raise ValueError("message_id is required")
+
+    result = (
+        supabase.rpc(
+            "claim_message_for_processing",
+            {
+                "p_message_id": message_id
+            }
+        )
+        .execute()
+    )
+
+    records = result.data or []
+
+    # Empty result means the message was already claimed
+    # or is not eligible for processing.
+    if not records:
+        return None
+
+    return records[0]
+
+
+
+# --------------------------------------------------
+# MESSAGE PROCESSING STATUS
+# --------------------------------------------------
+
+def update_message_status(
+    message_id: str,
+    status: str,
+    error: str | None = None
+) -> dict:
+
+    allowed_statuses = {
+        "pending",
+        "completed",
+        "failed"
+    }
+
+    if not message_id:
+        raise ValueError("message_id is required")
+
+    if status not in allowed_statuses:
+        raise ValueError(
+            "Invalid status. Use claim_message_for_processing() "
+            "to set processing status."
+        )
+
+    update_data = {
+        "processing_status": status
+    }
+
+    if status == "completed":
+
+        update_data["processed_at"] = (
+            datetime.now(timezone.utc).isoformat()
+        )
+        update_data["processing_error"] = None
+
+    elif status == "failed":
+
+        update_data["processing_error"] = (
+            str(error)[:2000]
+            if error
+            else "Unknown processing error"
+        )
+
+    elif status == "pending":
+
+        update_data["processing_error"] = None
+        update_data["processed_at"] = None
+
+    result = (
+        supabase.table("messages")
+        .update(update_data)
+        .eq("id", message_id)
+        .eq("direction", "incoming")
+        .execute()
+    )
+
+    if not result.data:
+        raise RuntimeError("Unable to update message status")
+
+    return result.data[0]

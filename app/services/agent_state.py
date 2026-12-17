@@ -1,5 +1,5 @@
 
-from typing import TypedDict, Optional, Any
+from typing import TypedDict, Any
 
 
 class AgentState(TypedDict, total=False):
@@ -18,13 +18,17 @@ class AgentState(TypedDict, total=False):
     intent: str
     intent_confidence: float
     sentiment: str
+    detection_method: str  # deterministic, llm, fallback
 
-    # Customer requirements extracted by AI
+    # Customer requirements extracted by AI or rules
     extracted_data: dict[str, Any]
 
     # Agent routing
     next_action: str
     should_handoff: bool
+
+    # Deterministic response, when LLM is not required
+    deterministic_response: str
 
     # Generated response
     response: str

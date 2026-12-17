@@ -7,31 +7,20 @@ from app.services.agent_state import AgentState
 from app.services.intent_detector import intent_detection_node
 from app.services.ai_sales_agent import generate_ai_response
 
+async def generate_response_for_workflow(state: AgentState) -> str:
 
-# --------------------------------------------------
-# Shared AI Response Generator
-# --------------------------------------------------
+    deterministic_response = state.get("deterministic_response")
 
-async def generate_response_for_workflow(
-    state: AgentState
-) -> str:
-
-    customer_message = state.get("customer_message", "")
-
-    conversation_history = state.get(
-        "conversation_history", []
-    )
+    if deterministic_response:
+        return deterministic_response
 
     return await generate_ai_response(
-        customer_message=customer_message,
-        conversation_history=conversation_history
+        customer_message=state.get("customer_message", ""),
+        conversation_history=state.get("conversation_history", []),
     )
 
 
-# --------------------------------------------------
-# Product Recommendation Workflow
-# --------------------------------------------------
-
+# Product workflow
 async def product_workflow(state: AgentState) -> dict:
 
     response = await generate_response_for_workflow(state)
@@ -39,33 +28,27 @@ async def product_workflow(state: AgentState) -> dict:
     return {
         "next_action": "product_recommendation",
         "response": response,
-        "route_reason": "Customer wants product information."
+        "route_reason": state.get(
+            "route_reason",
+            "Customer wants product information.",
+        ),
     }
 
 
-# --------------------------------------------------
-# Pricing Workflow
-# IMPORTANT: Never call the LLM here.
-# --------------------------------------------------
-
+# Pricing workflow - never calls LLM
 async def pricing_workflow(state: AgentState) -> dict:
-
-    response = (
-        "Our showroom team will share the pricing "
-        "details with you directly."
-    )
 
     return {
         "next_action": "pricing_response",
-        "response": response,
-        "route_reason": "Customer asked about product pricing."
+        "response": (
+            "Our showroom team will share the pricing "
+            "details with you directly."
+        ),
+        "route_reason": "Customer asked about product pricing.",
     }
 
 
-# --------------------------------------------------
-# Usage Requirement Workflow
-# --------------------------------------------------
-
+# Usage workflow
 async def usage_workflow(state: AgentState) -> dict:
 
     response = await generate_response_for_workflow(state)
@@ -73,14 +56,14 @@ async def usage_workflow(state: AgentState) -> dict:
     return {
         "next_action": "lead_qualification",
         "response": response,
-        "route_reason": "Customer shared usage requirements."
+        "route_reason": state.get(
+            "route_reason",
+            "Customer shared usage requirements.",
+        ),
     }
 
 
-# --------------------------------------------------
-# Test Ride Workflow
-# --------------------------------------------------
-
+# Test ride workflow
 async def test_ride_workflow(state: AgentState) -> dict:
 
     response = await generate_response_for_workflow(state)
@@ -88,30 +71,26 @@ async def test_ride_workflow(state: AgentState) -> dict:
     return {
         "next_action": "test_ride_assistance",
         "response": response,
-        "route_reason": "Customer is interested in a test ride."
+        "route_reason": "Customer is interested in a test ride.",
     }
 
 
-# --------------------------------------------------
-# Human Handoff Workflow
-# --------------------------------------------------
-
+# Human handoff - no LLM required
 async def handoff_workflow(state: AgentState) -> dict:
-
-    response = await generate_response_for_workflow(state)
 
     return {
         "next_action": "human_handoff",
         "should_handoff": True,
-        "response": response,
-        "route_reason": "Customer requested human assistance."
+        "response": (
+            state.get("deterministic_response")
+            or "Certainly! I'll connect you with our showroom team. "
+            "They will assist you further."
+        ),
+        "route_reason": "Customer requested human assistance.",
     }
 
 
-# --------------------------------------------------
-# General Conversation Workflow
-# --------------------------------------------------
-
+# General conversation
 async def general_workflow(state: AgentState) -> dict:
 
     response = await generate_response_for_workflow(state)
@@ -119,23 +98,19 @@ async def general_workflow(state: AgentState) -> dict:
     return {
         "next_action": "general_response",
         "response": response,
-        "route_reason": "General conversation or other intent."
+        "route_reason": "General conversation or other intent.",
     }
 
 
-# --------------------------------------------------
-# Conditional Routing
-# --------------------------------------------------
-
 def route_by_intent(
-    state: AgentState
+    state: AgentState,
 ) -> Literal[
     "product",
     "pricing",
     "usage",
     "test_ride",
     "handoff",
-    "general"
+    "general",
 ]:
 
     intent = state.get("intent", "other")
@@ -155,12 +130,11 @@ def route_by_intent(
     if intent == "test_ride":
         return "test_ride"
 
+    if intent == "purchase_intent":
+        return "usage"
+
     return "general"
 
-
-# --------------------------------------------------
-# Build LangGraph
-# --------------------------------------------------
 
 def build_agent_graph():
 
@@ -168,7 +142,7 @@ def build_agent_graph():
 
     graph.add_node(
         "intent_detection",
-        intent_detection_node
+        intent_detection_node,
     )
 
     graph.add_node("product_workflow", product_workflow)
@@ -189,8 +163,8 @@ def build_agent_graph():
             "usage": "usage_workflow",
             "test_ride": "test_ride_workflow",
             "handoff": "handoff_workflow",
-            "general": "general_workflow"
-        }
+            "general": "general_workflow",
+        },
     )
 
     graph.add_edge("product_workflow", END)

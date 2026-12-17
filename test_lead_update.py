@@ -7,6 +7,7 @@ from app.services.conversation_store import (
     get_or_create_conversation,
 )
 from app.services.lead_store import upsert_lead
+from app.services.intent_detector import deterministic_detection
 
 
 def run_lead_update_test():
@@ -18,83 +19,96 @@ def run_lead_update_test():
     conversation_id = None
 
     try:
-        print("\n========== LEAD UPDATE TEST ==========")
+        print("\n========== DETERMINISTIC LEAD UPDATE TEST ==========")
 
-        # ------------------------------------------
-        # 1. CREATE TEST CUSTOMER
-        # ------------------------------------------
-
+        # 1. Create test customer
         customer = get_or_create_customer(
             page_id=page_id,
-            sender_id=sender_id
+            sender_id=sender_id,
         )
 
         customer_id = customer["id"]
-
         print("PASS: Customer created")
 
-        # ------------------------------------------
-        # 2. CREATE TEST CONVERSATION
-        # ------------------------------------------
-
+        # 2. Create test conversation
         conversation = get_or_create_conversation(
             customer_id=customer_id,
-            page_id=page_id
+            page_id=page_id,
         )
 
         conversation_id = conversation["id"]
-
         print("PASS: Conversation created")
 
-        # ------------------------------------------
-        # 3. FIRST LEAD UPDATE
-        # ------------------------------------------
+        # 3. First message: preferred model
+        first_message = "I am interested in BU Star."
 
-        first_data = {
-            "preferred_model": "BU Star",
-            "daily_distance_km": 35
-        }
+        first_detection = deterministic_detection(
+            {},
+            first_message,
+        )
+
+        assert first_detection is not None
+        assert first_detection["extracted_data"]["preferred_model"] == "BU Star"
+        assert first_detection["detection_method"] == "deterministic"
 
         first_result = upsert_lead(
             customer_id=customer_id,
             conversation_id=conversation_id,
-            extracted_data=first_data
+            extracted_data=first_detection["extracted_data"],
+            intent=first_detection["intent"],
         )
 
-        print("First update:", first_result["status"])
+        assert first_result["status"] == "created"
 
-        assert first_result["status"] == "created", (
-            "First lead should be created"
+        print("PASS: BU Star preference extracted and saved")
+
+        # 4. Second message: budget
+        second_message = "My budget is 80000"
+
+        second_detection = deterministic_detection(
+            {},
+            second_message,
         )
 
-        print("PASS: Initial lead created")
-
-        # ------------------------------------------
-        # 4. SECOND LEAD UPDATE
-        # ------------------------------------------
-
-        second_data = {
-            "preferred_colour": "Blue"
-        }
+        assert second_detection is not None
+        assert second_detection["extracted_data"]["budget_max"] == 80000
+        assert second_detection["detection_method"] == "deterministic"
 
         second_result = upsert_lead(
             customer_id=customer_id,
             conversation_id=conversation_id,
-            extracted_data=second_data
+            extracted_data=second_detection["extracted_data"],
+            intent=second_detection["intent"],
         )
 
-        print("Second update:", second_result["status"])
+        assert second_result["status"] == "updated"
 
-        assert second_result["status"] == "updated", (
-            "Existing lead should be updated"
+        print("PASS: Budget extracted and saved")
+
+        # 5. Third message: daily distance
+        third_message = "I travel 60 km every day"
+
+        third_detection = deterministic_detection(
+            {},
+            third_message,
         )
 
-        print("PASS: Existing lead updated")
+        assert third_detection is not None
+        assert third_detection["extracted_data"]["daily_distance_km"] == 60.0
+        assert third_detection["detection_method"] == "deterministic"
 
-        # ------------------------------------------
-        # 5. VERIFY MERGED LEAD DATA
-        # ------------------------------------------
+        third_result = upsert_lead(
+            customer_id=customer_id,
+            conversation_id=conversation_id,
+            extracted_data=third_detection["extracted_data"],
+            intent=third_detection["intent"],
+        )
 
+        assert third_result["status"] == "updated"
+
+        print("PASS: Daily distance extracted and saved")
+
+        # 6. Read final lead from Supabase
         lead_result = (
             supabase.table("leads")
             .select("*")
@@ -108,50 +122,50 @@ def run_lead_update_test():
 
         lead = lead_result.data[0]
 
-        print("\n========== FINAL LEAD DATA ==========")
+        print("\n========== FINAL SUPABASE LEAD ==========")
 
-        for field, value in lead.items():
-            print(f"{field}: {value}")
+        print("Preferred model:", lead.get("preferred_model"))
+        print("Budget max:", lead.get("budget_max"))
+        print("Daily distance:", lead.get("daily_distance_km"))
+        print("Lead score:", lead.get("lead_score"))
+        print("Lead temperature:", lead.get("lead_temperature"))
 
-        # Previous information must remain.
+        # 7. Verify all previous data is preserved
         assert lead["preferred_model"] == "BU Star"
-        assert float(lead["daily_distance_km"]) == 35
+        assert float(lead["budget_max"]) == 80000
+        assert float(lead["daily_distance_km"]) == 60
 
-        # New information must be added.
-        assert lead["preferred_colour"] == "Blue"
+        print("\nPASS: Preferred model preserved")
+        print("PASS: Budget preserved")
+        print("PASS: Daily distance preserved")
 
-        print("\nPASS: Previous model information preserved")
-        print("PASS: Previous daily distance preserved")
-        print("PASS: New preferred colour added")
+        # 8. Verify score
+        assert lead["lead_score"] == 30
+        assert lead["lead_temperature"] == "cold"
 
-        # ------------------------------------------
-        # 6. VERIFY EMPTY VALUES DO NOT OVERWRITE
-        # ------------------------------------------
+        print("PASS: Lead score is 30")
+        print("PASS: Lead temperature is cold")
 
-        empty_update = {
-            "preferred_model": None,
-            "preferred_colour": "",
-            "daily_distance_km": None
-        }
-
+        # 9. Verify empty values do not overwrite
         empty_result = upsert_lead(
             customer_id=customer_id,
             conversation_id=conversation_id,
-            extracted_data=empty_update
+            extracted_data={
+                "preferred_model": None,
+                "budget_max": None,
+                "daily_distance_km": None,
+            },
         )
 
         assert empty_result["status"] == "skipped"
 
         print("PASS: Empty values did not overwrite existing data")
 
-        print("\nALL LEAD UPDATE TESTS PASSED!")
+        print("\nALL DETERMINISTIC LEAD UPDATE TESTS PASSED!")
 
     finally:
 
-        # ------------------------------------------
-        # 7. CLEANUP
-        # ------------------------------------------
-
+        # 10. Cleanup test records
         if conversation_id:
 
             supabase.table("leads").delete().eq(

@@ -7,9 +7,14 @@ PRICE_PROTECTION_RESPONSE = (
     "details with you directly."
 )
 
+BUDGET_ACKNOWLEDGEMENT = (
+    "Thank you for sharing your approximate budget. "
+    "I'll note that for our showroom team."
+)
+
 
 # --------------------------------------------------
-# CUSTOMER PRICING REQUEST DETECTION
+# EXPLICIT PRICING REQUEST DETECTION
 # --------------------------------------------------
 
 PRICING_REQUEST_PATTERNS = [
@@ -29,10 +34,6 @@ PRICING_REQUEST_PATTERNS = [
     r"\bemi\b",
     r"\binstallment\b",
     r"\brate\b",
-    r"\brupees?\b",
-    r"\binr\b",
-    r"₹",
-    r"\brs\.?\s*\d",
     r"\bdam\b",
     r"\bdaam\b",
     r"দাম",
@@ -50,17 +51,50 @@ PRICING_REQUEST_REGEX = re.compile(
 
 
 # --------------------------------------------------
+# CUSTOMER BUDGET DETECTION
+# --------------------------------------------------
+
+BUDGET_PATTERNS = [
+    r"\bbudget\b",
+    r"\bmy budget\b",
+    r"\bwithin my budget\b",
+    r"\bafford\b",
+    r"\baffordable for me\b",
+    r"\bi can spend\b",
+    r"\bi can afford\b",
+    r"\bspending limit\b",
+    r"\bbudget range\b",
+    r"\bmaximum budget\b",
+    r"\bmax budget\b",
+]
+
+BUDGET_REGEX = re.compile(
+    "|".join(BUDGET_PATTERNS),
+    re.IGNORECASE
+)
+
+
+def is_budget_statement(customer_message: str) -> bool:
+
+    if not isinstance(customer_message, str):
+        return False
+
+    return bool(BUDGET_REGEX.search(customer_message))
+
+
+# --------------------------------------------------
 # GENERATED PRICE DISCLOSURE DETECTION
 # --------------------------------------------------
 
 PRICE_DISCLOSURE_PATTERNS = [
+
     # Currency and amount formats
     r"₹\s*\d[\d,]*(?:\.\d+)?",
     r"\bINR\s*\d[\d,]*(?:\.\d+)?",
     r"\bRs\.?\s*\d[\d,]*(?:\.\d+)?",
     r"\b\d[\d,]*(?:\.\d+)?\s*(?:rupees?|INR)\b",
 
-    # Pricing-related statements
+    # Explicit pricing statements
     r"\bprice\b",
     r"\bpricing\b",
     r"\bselling price\b",
@@ -72,7 +106,6 @@ PRICE_DISCLOSURE_PATTERNS = [
     r"\bprice range\b",
     r"\bstarting at\b",
     r"\bstarting from\b",
-    r"\bavailable for\b",
 
     # Promotional pricing
     r"\bspecial offer\b",
@@ -83,7 +116,6 @@ PRICE_DISCLOSURE_PATTERNS = [
     r"\binstallment\b",
 
     # Bengali and Hindi
-    r"₹",
     r"টাকা",
     r"দাম",
     r"মূল্য",
@@ -105,27 +137,24 @@ def is_pricing_request(
     customer_message: str,
     intent: str | None = None
 ) -> bool:
-    """
-    Detect pricing requests using both:
-    1. LangGraph intent classification.
-    2. Deterministic keyword matching.
-    """
-
-    if intent == "pricing_inquiry":
-        return True
 
     if not isinstance(customer_message, str):
+        return intent == "pricing_inquiry"
+
+    # Explicit pricing language always takes priority.
+    if PRICING_REQUEST_REGEX.search(customer_message):
+        return True
+
+    # A budget statement alone is not a pricing request.
+    if is_budget_statement(customer_message):
         return False
 
-    return bool(
-        PRICING_REQUEST_REGEX.search(customer_message)
-    )
+    # Use classifier intent only when the message is
+    # not clearly a budget statement.
+    return intent == "pricing_inquiry"
 
 
 def contains_price_disclosure(response: str) -> bool:
-    """
-    Detect price-related information in generated responses.
-    """
 
     if not isinstance(response, str):
         return False
@@ -135,31 +164,41 @@ def contains_price_disclosure(response: str) -> bool:
     )
 
 
+# --------------------------------------------------
+# FINAL SERVER-SIDE RESPONSE POLICY
+# --------------------------------------------------
+
 def enforce_response_policy(
     customer_message: str,
     intent: str | None,
     response: str
 ) -> str:
-    """
-    Final server-side response security guard.
 
-    Pricing requests always receive the fixed response.
-    Responses containing detected pricing information
-    are replaced before Messenger delivery.
-    """
-
-    # Rule 1: Always use the fixed response for pricing requests.
+    # Rule 1: Explicit product pricing request.
     if is_pricing_request(customer_message, intent):
+
         print("PRICE GUARD: Pricing request detected.")
+
         return PRICE_PROTECTION_RESPONSE
 
-    # Rule 2: Never send a response containing detected prices.
+    # Rule 2: Budget statement.
+    # Do not repeat the customer's budget amount.
+    if is_budget_statement(customer_message):
+
+        print("PRICE GUARD: Budget statement acknowledged.")
+
+        return BUDGET_ACKNOWLEDGEMENT
+
+    # Rule 3: Block generated product price disclosures.
     if contains_price_disclosure(response):
+
         print("PRICE GUARD: Potential price disclosure blocked.")
+
         return PRICE_PROTECTION_RESPONSE
 
-    # Rule 3: Validate response.
+    # Rule 4: Validate response.
     if not isinstance(response, str) or not response.strip():
+
         print("PRICE GUARD: Empty response blocked.")
 
         return (

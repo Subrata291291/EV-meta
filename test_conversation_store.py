@@ -2,17 +2,19 @@
 from uuid import uuid4
 
 from app.services.database import supabase
+
 from app.services.conversation_store import (
     get_or_create_customer,
     get_or_create_conversation,
     get_recent_conversation_history,
-    save_message
+    save_message,
+    claim_message_for_processing,
+    update_message_status,
 )
 
 
 def run_test():
 
-    # Unique test identity
     test_page_id = f"TEST_PAGE_{uuid4().hex[:8]}"
     test_sender_id = f"TEST_USER_{uuid4().hex[:8]}"
 
@@ -20,10 +22,11 @@ def run_test():
     conversation_id = None
 
     try:
+
         # 1. Create customer
         customer = get_or_create_customer(
             page_id=test_page_id,
-            sender_id=test_sender_id
+            sender_id=test_sender_id,
         )
 
         customer_id = customer["id"]
@@ -33,7 +36,7 @@ def run_test():
         # 2. Create conversation
         conversation = get_or_create_conversation(
             customer_id=customer_id,
-            page_id=test_page_id
+            page_id=test_page_id,
         )
 
         conversation_id = conversation["id"]
@@ -45,50 +48,108 @@ def run_test():
             conversation_id=conversation_id,
             content="Hello, I want an electric scooter.",
             direction="incoming",
-            meta_message_id=f"TEST_{uuid4().hex}"
+            meta_message_id=f"TEST_{uuid4().hex}",
         )
 
         assert incoming["saved"] is True
         assert incoming["duplicate"] is False
 
-        print("Incoming message saved")
+        incoming_id = incoming["message"]["id"]
 
-        # 4. Save outgoing message
+        assert incoming["message"]["processing_status"] == "pending"
+
+        print("PASS: Incoming message saved as pending")
+
+        # 4. Claim message for processing
+        claimed = claim_message_for_processing(
+            message_id=incoming_id,
+        )
+
+        assert claimed is not None, (
+            "Pending message could not be claimed"
+        )
+
+        assert claimed["processing_status"] == "processing"
+        assert claimed["processing_attempts"] == 1
+
+        print("PASS: Incoming message claimed for processing")
+
+        # 5. Verify duplicate claim protection
+        duplicate_claim = claim_message_for_processing(
+            message_id=incoming_id,
+        )
+
+        assert duplicate_claim is None, (
+            "Already claimed message was claimed again"
+        )
+
+        print("PASS: Duplicate processing claim rejected")
+
+        # 6. Mark incoming message completed
+        completed_incoming = update_message_status(
+            message_id=incoming_id,
+            status="completed",
+        )
+
+        assert completed_incoming["processing_status"] == "completed"
+        assert completed_incoming["processing_attempts"] == 1
+        assert completed_incoming["processed_at"] is not None
+
+        print("PASS: Incoming message completed")
+
+        # 7. Save outgoing message
         outgoing = save_message(
             conversation_id=conversation_id,
             content="Sure! What will be your daily usage?",
-            direction="outgoing"
+            direction="outgoing",
         )
 
         assert outgoing["saved"] is True
+        assert outgoing["message"]["processing_status"] == "completed"
 
-        print("Outgoing message saved")
+        print("PASS: Outgoing message saved")
 
-        # 5. Test duplicate protection
+        # 8. Test duplicate incoming message protection
         test_meta_id = f"TEST_DUP_{uuid4().hex}"
 
         first = save_message(
             conversation_id=conversation_id,
             content="Duplicate test message",
             direction="incoming",
-            meta_message_id=test_meta_id
+            meta_message_id=test_meta_id,
         )
 
         second = save_message(
             conversation_id=conversation_id,
             content="Duplicate test message",
             direction="incoming",
-            meta_message_id=test_meta_id
+            meta_message_id=test_meta_id,
         )
 
         assert first["saved"] is True
         assert second["duplicate"] is True
 
-        print("Duplicate protection passed")
+        print("PASS: Duplicate incoming message protection")
 
-        # 6. Load conversation history
+        # 9. Claim and complete duplicate-test message
+        duplicate_message_id = first["message"]["id"]
+
+        duplicate_message_claim = claim_message_for_processing(
+            message_id=duplicate_message_id,
+        )
+
+        assert duplicate_message_claim is not None
+
+        update_message_status(
+            message_id=duplicate_message_id,
+            status="completed",
+        )
+
+        print("PASS: Second incoming message processed")
+
+        # 10. Load conversation history
         history = get_recent_conversation_history(
-            conversation_id=conversation_id
+            conversation_id=conversation_id,
         )
 
         print("\nConversation history:")
@@ -96,15 +157,23 @@ def run_test():
         for message in history:
             print(message)
 
-        assert len(history) == 3
+        assert len(history) == 3, (
+            f"Expected 3 messages, got {len(history)}"
+        )
+
         assert history[0]["role"] == "user"
         assert history[1]["role"] == "assistant"
+        assert history[2]["role"] == "user"
 
-        print("\nAll conversation store tests passed!")
+        print("PASS: Conversation history")
+
+        print("\n========================================")
+        print("ALL CONVERSATION STORE TESTS PASSED!")
+        print("========================================")
 
     finally:
 
-        # Clean up test records
+        # Cleanup test records
         if conversation_id:
 
             supabase.table("messages").delete().eq(
@@ -121,7 +190,7 @@ def run_test():
                 "id", customer_id
             ).execute()
 
-        print("Test records cleaned up.")
+        print("\nTest records cleaned up.")
 
 
 if __name__ == "__main__":

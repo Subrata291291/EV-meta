@@ -157,6 +157,27 @@ async def run_integration_test():
         print("\nPASS: Preferred model extracted")
         print("PASS: Daily distance extracted")
 
+                # Verify incoming message processing status.
+        completed_incoming = [
+            item for item in incoming_messages
+            if item.get("meta_message_id") == test_message_id
+        ]
+
+        assert len(completed_incoming) == 1
+
+        assert completed_incoming[0]["processing_status"] == "completed"
+
+        print("PASS: Incoming message marked completed")
+
+        # Verify deterministic response content.
+        outgoing_text = outgoing_messages[-1]["content"]
+
+        assert "35 km" not in outgoing_text.lower() or (
+            "travel requirement" in outgoing_text.lower()
+        )
+
+        print("PASS: Deterministic response saved")
+
         # 7. Verify lead scoring.
         assert lead["lead_score"] == 20, (
             f"Expected score 20, got {lead['lead_score']}"

@@ -16,6 +16,8 @@ from app.services.conversation_store import (
     get_or_create_conversation,
     get_recent_conversation_history,
     save_message,
+    claim_message_for_processing,
+    update_message_status,
 )
 
 from app.services.lead_store import upsert_lead
@@ -205,12 +207,13 @@ def log_webhook_structure(payload: dict):
 # PROCESS CUSTOMER MESSAGE
 # --------------------------------------------------
 
+
 async def process_customer_message(event: dict):
 
     page_id = event["page_id"]
     sender_id = event["sender_id"]
     message_text = event.get("message_text")
-    message_id = event.get("message_id")
+    meta_message_id = event.get("message_id")
 
     if not isinstance(message_text, str) or not message_text.strip():
         print("Skipping empty or non-text message.")
@@ -222,11 +225,11 @@ async def process_customer_message(event: dict):
     print("Page ID:", page_id)
     print("Customer PSID:", sender_id)
     print("Message:", message_text)
-    print("Message ID:", message_id)
+    print("Meta Message ID:", meta_message_id)
 
-    # Initialize safely before database operations.
-    conversation_id = None
     customer_id = None
+    conversation_id = None
+    db_message_id = None
     detected_intent = None
 
     fallback_response = (
@@ -237,7 +240,7 @@ async def process_customer_message(event: dict):
     reply_text = fallback_response
 
     # --------------------------------------------------
-    # 1. SUPABASE: CUSTOMER + CONVERSATION + INCOMING
+    # 1. CUSTOMER + CONVERSATION + HISTORY + INCOMING
     # --------------------------------------------------
 
     try:
@@ -256,7 +259,8 @@ async def process_customer_message(event: dict):
 
         conversation_id = conversation["id"]
 
-        # Load previous history before saving current message.
+        # Load previous completed messages before saving
+        # the current incoming message.
         conversation_history = get_recent_conversation_history(
             conversation_id=conversation_id,
             limit=10
@@ -266,92 +270,132 @@ async def process_customer_message(event: dict):
             conversation_id=conversation_id,
             content=message_text,
             direction="incoming",
-            meta_message_id=message_id
+            meta_message_id=meta_message_id
         )
 
         if incoming_result.get("duplicate"):
-            print("Duplicate webhook ignored:", message_id)
+            print("Duplicate webhook ignored:", meta_message_id)
             return
 
-        print("Incoming message saved.")
+        db_message = incoming_result.get("message")
+
+        if not db_message or not db_message.get("id"):
+            raise RuntimeError("Incoming message ID was not returned")
+
+        db_message_id = db_message["id"]
+
+        print("Incoming message saved:", db_message_id)
 
     except Exception as error:
 
-        print("Supabase customer/message processing failed:", str(error))
-        conversation_id = None
+        print("Database initialization failed:", str(error))
+        return
 
     # --------------------------------------------------
-    # 2. LANGGRAPH: GENERATE AI RESPONSE
+    # 2. ATOMIC MESSAGE CLAIM
     # --------------------------------------------------
 
-    if conversation_id is not None:
+    try:
 
-        try:
+        claim_result = claim_message_for_processing(
+            db_message_id
+        )
 
-            agent_result = await agent_graph.ainvoke({
-                "page_id": page_id,
-                "sender_id": sender_id,
-                "customer_id": customer_id,
-                "conversation_id": conversation_id,
-                "customer_message": message_text,
-                "conversation_history": conversation_history
-            })
+        if claim_result is None:
+            print(
+                "Message could not be claimed. "
+                "It may already be processing or completed."
+            )
+            return
 
-            # Capture detected intent safely.
-            detected_intent = agent_result.get("intent")
+        print(
+            "Message claimed successfully. Attempts:",
+            claim_result["processing_attempts"]
+        )
 
-            generated_response = agent_result.get("response")
+    except Exception as error:
 
-            if (
-                not isinstance(generated_response, str)
-                or not generated_response.strip()
-            ):
-                raise RuntimeError(
-                    "LangGraph returned an empty response"
-                )
-
-            reply_text = generated_response.strip()
-
-            print("Intent:", detected_intent)
-            print("Next action:", agent_result.get("next_action"))
-            print("AI response generated.")
-
-            # Save extracted customer requirements to Supabase.
-            extracted_data = agent_result.get("extracted_data", {})
-
-            if isinstance(extracted_data, dict):
-
-                lead_result = upsert_lead(
-                    customer_id=customer_id,
-                    conversation_id=conversation_id,
-                    extracted_data=extracted_data,
-                    intent=detected_intent
-                )
-
-                print(
-                    "Lead persistence status:",
-                    lead_result["status"]
-                )
-
-        except Exception as error:
-
-            print("LangGraph processing failed:", str(error))
-            reply_text = fallback_response
+        print("Atomic message claim failed:", str(error))
+        return
 
     # --------------------------------------------------
-    # 3. SERVER-SIDE RESPONSE SECURITY
+    # 3. LANGGRAPH PROCESSING
     # --------------------------------------------------
 
-    reply_text = enforce_response_policy(
-        customer_message=message_text,
-        intent=detected_intent,
-        response=reply_text
-    )
+    try:
 
-    print("Response security check completed.")
+        agent_result = await agent_graph.ainvoke({
+            "page_id": page_id,
+            "sender_id": sender_id,
+            "customer_id": customer_id,
+            "conversation_id": conversation_id,
+            "customer_message": message_text,
+            "conversation_history": conversation_history
+        })
+
+        detected_intent = agent_result.get("intent")
+
+        generated_response = agent_result.get("response")
+
+        if (
+            not isinstance(generated_response, str)
+            or not generated_response.strip()
+        ):
+            raise RuntimeError(
+                "LangGraph returned an empty response"
+            )
+
+        reply_text = generated_response.strip()
+
+        print("Intent:", detected_intent)
+        print("Next action:", agent_result.get("next_action"))
+        print("AI response generated.")
+
+        # Persist extracted customer requirements.
+        extracted_data = agent_result.get("extracted_data", {})
+
+        if isinstance(extracted_data, dict):
+
+            lead_result = upsert_lead(
+                customer_id=customer_id,
+                conversation_id=conversation_id,
+                extracted_data=extracted_data,
+                intent=detected_intent
+            )
+
+            print(
+                "Lead persistence status:",
+                lead_result["status"]
+            )
+
+    except Exception as error:
+
+        print("LangGraph processing failed:", str(error))
+
+        reply_text = fallback_response
 
     # --------------------------------------------------
-    # 4. MESSENGER: SEND RESPONSE
+    # 4. SERVER-SIDE RESPONSE SECURITY
+    # --------------------------------------------------
+
+    try:
+
+        reply_text = enforce_response_policy(
+            customer_message=message_text,
+            intent=detected_intent,
+            response=reply_text
+        )
+
+        print("Response security check completed.")
+
+    except Exception as error:
+
+        print("Response security validation failed:", str(error))
+
+        reply_text = fallback_response
+
+    # --------------------------------------------------
+    # 5. SEND MESSENGER RESPONSE
     # --------------------------------------------------
 
     try:
@@ -365,35 +409,55 @@ async def process_customer_message(event: dict):
         print("Messenger reply sent successfully.")
 
         # --------------------------------------------------
-        # 5. SUPABASE: SAVE OUTGOING MESSAGE
+        # 6. SAVE OUTGOING MESSAGE
         # --------------------------------------------------
 
-        if conversation_id is not None:
+        meta_response = result if isinstance(result, dict) else {}
 
-            meta_response = result if isinstance(result, dict) else {}
+        save_message(
+            conversation_id=conversation_id,
+            content=reply_text,
+            direction="outgoing",
+            meta_message_id=meta_response.get("message_id")
+        )
 
-            save_message(
-                conversation_id=conversation_id,
-                content=reply_text,
-                direction="outgoing",
-                meta_message_id=meta_response.get("message_id")
-            )
+        print("Outgoing message saved.")
 
-            print("Outgoing message saved.")
+        # --------------------------------------------------
+        # 7. MARK INCOMING MESSAGE COMPLETED
+        # --------------------------------------------------
 
-        else:
+        update_message_status(
+            message_id=db_message_id,
+            status="completed"
+        )
 
-            print(
-                "Outgoing message was sent, "
-                "but could not be saved because conversation was unavailable."
-            )
+        print("Incoming message marked as completed.")
 
     except Exception as error:
 
         print(
-            "Messenger reply or outgoing persistence failed:",
+            "Messenger delivery or persistence failed:",
             str(error)
         )
+
+        try:
+
+            update_message_status(
+                message_id=db_message_id,
+                status="failed",
+                error=str(error)
+            )
+
+            print("Incoming message marked as failed.")
+
+        except Exception as status_error:
+
+            print(
+                "Unable to update failed message status:",
+                str(status_error)
+            )
+
 
 
 # --------------------------------------------------
