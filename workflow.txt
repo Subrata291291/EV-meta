@@ -1,0 +1,15 @@
+          GitHub (main)
+                |
+          +-----+-----+
+          |           |
+     GitHub Actions  Cloud Build
+          |           |
+        Tests       Docker Build
+          |           |
+        Render    Artifact Registry
+                      |
+                   Cloud Run
+                      |
+                Meta Messenger
+                      |
+                  AI Reply
