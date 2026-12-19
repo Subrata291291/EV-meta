@@ -1,0 +1,13 @@
+#pull formgoogle cloud
+docker pull asia-south1-docker.pkg.dev/ev-showroom-ai-518208/ev-showroom-repo/ev-showroom-ai:v1.0.0
+
+#create Environment file
+docker run -d --name ev-showroom-ai -p 8000:8000 --env-file .env asia-south1-docker.pkg.dev/ev-showroom-ai-518208/ev-showroom-repo/ev-showroom-ai:v1.0.0
+
+#API test
+Invoke-RestMethod http://localhost:8000/
+
+#Expected
+{
+  "message": "EV Showroom AI Backend is running"
+}

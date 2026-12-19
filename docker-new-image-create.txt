@@ -1,0 +1,8 @@
+#image build
+docker build -t ev-showroom-ai:v1.0.1 .
+
+#image tag
+docker tag ev-showroom-ai:v1.0.1 asia-south1-docker.pkg.dev/ev-showroom-ai-518208/ev-showroom-repo/ev-showroom-ai:v1.0.1
+
+#push to Google Cloud
+docker push asia-south1-docker.pkg.dev/ev-showroom-ai-518208/ev-showroom-repo/ev-showroom-ai:v1.0.1
