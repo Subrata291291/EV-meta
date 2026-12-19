@@ -22,6 +22,7 @@ steps:
       - --image=asia-south1-docker.pkg.dev/ev-showroom-ai-518208/ev-showroom-repo/ev-showroom-ai:$COMMIT_SHA
       - --region=asia-south1
       - --project=ev-showroom-ai-518208
+      - --service-account=ev-showroom-cloud-run@ev-showroom-ai-518208.iam.gserviceaccount.com
       - --quiet
 
 options:
