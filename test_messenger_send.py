@@ -20,6 +20,9 @@ def test_send_message():
     async def run_test():
 
         with patch(
+            "app.messenger.get_page_access_token",
+            return_value="CI_DUMMY_PAGE_TOKEN"
+        ), patch(
             "app.messenger.httpx.AsyncClient"
         ) as mock_client_class:
 
