@@ -5,9 +5,8 @@ from unittest.mock import patch, AsyncMock, MagicMock
 from app.messenger import send_messenger_message
 
 
-async def test_send_message():
+def test_send_message():
 
-    # Mock HTTP response
     mock_response = MagicMock()
     mock_response.is_error = False
     mock_response.json.return_value = {
@@ -15,32 +14,28 @@ async def test_send_message():
         "message_id": "MOCK_MESSAGE_123"
     }
 
-    # Mock HTTP client
     mock_client = AsyncMock()
     mock_client.post.return_value = mock_response
 
-    with patch(
-        "app.messenger.httpx.AsyncClient"
-    ) as mock_client_class:
+    async def run_test():
 
-        mock_client_class.return_value.__aenter__.return_value = mock_client
+        with patch(
+            "app.messenger.httpx.AsyncClient"
+        ) as mock_client_class:
 
-        result = await send_messenger_message(
-            page_id="1321208531075672",
-            recipient_psid="CUSTOMER_PSID_123",
-            message_text="Hello! Welcome to our EV showroom."
-        )
+            mock_client_class.return_value.__aenter__.return_value = mock_client
 
-        print("========== MOCK SEND API TEST ==========")
-        print("API Result:", result)
+            result = await send_messenger_message(
+                page_id="1321208531075672",
+                recipient_psid="CUSTOMER_PSID_123",
+                message_text="Hello! Welcome to our EV showroom."
+            )
 
-        assert result["recipient_id"] == "CUSTOMER_PSID_123"
-        assert result["message_id"] == "MOCK_MESSAGE_123"
+            assert result["recipient_id"] == "CUSTOMER_PSID_123"
+            assert result["message_id"] == "MOCK_MESSAGE_123"
 
-        # Verify API request
-        mock_client.post.assert_awaited_once()
+            mock_client.post.assert_awaited_once()
 
-        print("\nMOCK SEND API TEST PASSED!")
+    asyncio.run(run_test())
 
-
-asyncio.run(test_send_message())
+    print("\nMOCK SEND API TEST PASSED!")

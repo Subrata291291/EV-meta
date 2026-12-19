@@ -2,47 +2,61 @@
 import os
 import hmac
 import hashlib
-import requests
-from dotenv import load_dotenv
 
-load_dotenv()
+from fastapi.testclient import TestClient
 
-APP_SECRET = os.getenv("META_APP_SECRET")
+import app.main as main_module
 
-url = "http://127.0.0.1:8000/webhooks/messenger"
 
-payload = b'{"object":"page","entry":[]}'
+def test_webhook_signature():
+    app_secret = "test-meta-app-secret"
 
-signature = hmac.new(
-    APP_SECRET.encode("utf-8"),
-    payload,
-    hashlib.sha256
-).hexdigest()
+    main_module.APP_SECRET = app_secret
 
-headers = {
-    "Content-Type": "application/json",
-    "X-Hub-Signature-256": f"sha256={signature}"
-}
+    client = TestClient(main_module.app)
 
-response = requests.post(
-    url,
-    data=payload,
-    headers=headers
-)
+    payload = b'{"object":"page","entry":[]}'
 
-print("VALID SIGNATURE TEST")
-print("Status:", response.status_code)
-print("Response:", response.json())
+    # Generate valid signature
+    signature = hmac.new(
+        app_secret.encode("utf-8"),
+        payload,
+        hashlib.sha256
+    ).hexdigest()
 
-# Invalid signature test
-headers["X-Hub-Signature-256"] = "sha256=invalidsignature"
+    headers = {
+        "Content-Type": "application/json",
+        "X-Hub-Signature-256": f"sha256={signature}"
+    }
 
-response = requests.post(
-    url,
-    data=payload,
-    headers=headers
-)
+    # Test valid signature
+    response = client.post(
+        "/webhooks/messenger",
+        content=payload,
+        headers=headers
+    )
 
-print("\nINVALID SIGNATURE TEST")
-print("Status:", response.status_code)
-print("Response:", response.json())
+    assert response.status_code == 200
+    assert response.json()["status"] == "received"
+
+    # Test invalid signature
+    headers["X-Hub-Signature-256"] = "sha256=invalidsignature"
+
+    response = client.post(
+        "/webhooks/messenger",
+        content=payload,
+        headers=headers
+    )
+
+    assert response.status_code == 401
+    assert response.json()["detail"] == "Signature verification failed"
+
+    # Test missing signature
+    response = client.post(
+        "/webhooks/messenger",
+        content=payload
+    )
+
+    assert response.status_code == 401
+
+    print("\nWEBHOOK SIGNATURE TEST PASSED!")

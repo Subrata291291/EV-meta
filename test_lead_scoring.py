@@ -5,11 +5,7 @@ from app.services.lead_store import (
 )
 
 
-def run_tests():
-
-    print("\n========== LEAD SCORING TEST ==========")
-
-    # Test 1: Basic lead
+def test_basic_lead_scoring():
     result = calculate_lead_score({
         "preferred_model": "BU Star",
         "daily_distance_km": 35,
@@ -18,9 +14,8 @@ def run_tests():
     assert result["lead_score"] == 20
     assert result["lead_temperature"] == "cold"
 
-    print("PASS: Basic lead scoring")
 
-    # Test 2: Warm lead
+def test_warm_lead_classification():
     result = calculate_lead_score({
         "preferred_model": "BU Star",
         "test_ride_interest": True,
@@ -29,9 +24,8 @@ def run_tests():
     assert result["lead_score"] == 35
     assert result["lead_temperature"] == "warm"
 
-    print("PASS: Warm lead classification")
 
-    # Test 3: Hot lead
+def test_hot_lead_classification():
     result = calculate_lead_score({
         "purchase_intent": True,
         "test_ride_interest": True,
@@ -42,9 +36,8 @@ def run_tests():
     assert result["lead_score"] == 90
     assert result["lead_temperature"] == "hot"
 
-    print("PASS: Hot lead classification")
 
-    # Test 4: Maximum score cap
+def test_maximum_lead_score_cap():
     result = calculate_lead_score({
         "purchase_intent": True,
         "test_ride_interest": True,
@@ -57,25 +50,15 @@ def run_tests():
 
     assert result["lead_score"] == 100
 
-    print("PASS: Maximum score capped at 100")
 
-    # Test 5: Purchase timeline
+def test_purchase_timeline_scoring():
     assert get_purchase_timeline_score("within 7 days") == 25
     assert get_purchase_timeline_score("within 30 days") == 15
     assert get_purchase_timeline_score("within 3 months") == 0
 
-    print("PASS: Purchase timeline scoring")
 
-    # Test 6: Missing information
+def test_empty_lead_classification():
     result = calculate_lead_score({})
 
     assert result["lead_score"] == 0
     assert result["lead_temperature"] == "cold"
-
-    print("PASS: Empty lead classification")
-
-    print("\nALL LEAD SCORING TESTS PASSED!")
-
-
-if __name__ == "__main__":
-    run_tests()

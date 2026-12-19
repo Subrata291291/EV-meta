@@ -7,54 +7,44 @@ from app.services.response_guard import (
 )
 
 
-def run_tests():
-
-    print("\n========== RESPONSE SECURITY TEST ==========")
-
-    # Test 1: English pricing request
+def test_english_pricing_request():
     assert is_pricing_request(
         "What is the price of BU Star?"
     )
 
-    print("PASS: English pricing request")
 
-    # Test 2: Bengali pricing request
+def test_bengali_pricing_request():
     assert is_pricing_request(
         "BU Star-এর দাম কত?"
     )
 
-    print("PASS: Bengali pricing request")
 
-    # Test 3: Hindi pricing request
+def test_hindi_pricing_request():
     assert is_pricing_request(
         "BU Star की कीमत कितनी है?"
     )
 
-    print("PASS: Hindi pricing request")
 
-    # Test 4: Intent-based pricing detection
+def test_intent_based_pricing_detection():
     assert is_pricing_request(
         "Tell me about BU Star",
         intent="pricing_inquiry"
     )
 
-    print("PASS: Intent-based pricing detection")
 
-    # Test 5: Currency disclosure detection
+def test_currency_disclosure_detection():
     assert contains_price_disclosure(
         "BU Star is available for ₹75,000."
     )
 
-    print("PASS: Currency disclosure detection")
 
-    # Test 6: Discount disclosure detection
+def test_discount_disclosure_detection():
     assert contains_price_disclosure(
         "We have a special discount available."
     )
 
-    print("PASS: Discount disclosure detection")
 
-    # Test 7: Pricing request always receives fixed response
+def test_pricing_request_receives_fixed_response():
     result = enforce_response_policy(
         customer_message="How much does BU Star cost?",
         intent="pricing_inquiry",
@@ -63,9 +53,8 @@ def run_tests():
 
     assert result == PRICE_PROTECTION_RESPONSE
 
-    print("PASS: Pricing response replaced")
 
-    # Test 8: Price leakage blocked
+def test_generated_price_disclosure_blocked():
     result = enforce_response_policy(
         customer_message="Tell me about BU Star",
         intent="product_inquiry",
@@ -74,9 +63,8 @@ def run_tests():
 
     assert result == PRICE_PROTECTION_RESPONSE
 
-    print("PASS: Generated price disclosure blocked")
 
-    # Test 9: Safe product response allowed
+def test_safe_product_response_allowed():
     safe_response = (
         "BU Star is available in several colours. "
         "Which colour do you prefer?"
@@ -90,9 +78,8 @@ def run_tests():
 
     assert result == safe_response
 
-    print("PASS: Safe product response allowed")
 
-    # Test 10: Daily distance should remain allowed
+def test_non_price_numerical_information_allowed():
     safe_response = "How far do you travel daily? 35 km?"
 
     result = enforce_response_policy(
@@ -102,11 +89,3 @@ def run_tests():
     )
 
     assert result == safe_response
-
-    print("PASS: Non-price numerical information allowed")
-
-    print("\nALL RESPONSE SECURITY TESTS PASSED!")
-
-
-if __name__ == "__main__":
-    run_tests()
