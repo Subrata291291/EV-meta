@@ -23,6 +23,14 @@ steps:
       - --region=asia-south1
       - --project=ev-showroom-ai-518208
       - --service-account=ev-showroom-cloud-run@ev-showroom-ai-518208.iam.gserviceaccount.com
+      - --port=8000
+      - --cpu=1
+      - --memory=512Mi
+      - --min=0
+      - --max=1
+      - --set-env-vars=GROQ_MODEL=openai/gpt-oss-120b,META_PAGE_ID_BU4=1321208531075672,META_PAGE_ID_ATOZ=1381796928342964
+      - --set-secrets=GROQ_API_KEY=GROQ_API_KEY:latest,SUPABASE_URL=SUPABASE_URL:latest,SUPABASE_SERVICE_ROLE_KEY=SUPABASE_SERVICE_ROLE_KEY:latest,META_WEBHOOK_VERIFY_TOKEN=META_WEBHOOK_VERIFY_TOKEN:latest,META_APP_SECRET=META_APP_SECRET:latest,META_PAGE_TOKEN_BU4=META_PAGE_TOKEN_BU4:latest,META_PAGE_TOKEN_ATOZ=META_PAGE_TOKEN_ATOZ:latest
+      - --allow-unauthenticated
       - --quiet
 
 options:
